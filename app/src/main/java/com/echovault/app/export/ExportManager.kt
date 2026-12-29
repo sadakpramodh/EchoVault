@@ -3,6 +3,7 @@ package com.echovault.app.export
 import com.echovault.app.crypto.RecordingAssociatedData
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.storage.DurableFileOperations
+import com.echovault.app.transcription.TeluguRomanizer
 import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FilterOutputStream
@@ -106,11 +107,17 @@ internal class ExportManager(
                 val txtPath = "$basePath.txt"
                 val srtPath = "$basePath.srt"
                 val jsonPath = "$basePath.json"
+                val romanizedText = TeluguRomanizer.transliterate(transcript.text)
+                val romanizedSpans = transcript.spans.map { span ->
+                    span.copy(romanizedText = TeluguRomanizer.transliterate(span.text))
+                }
                 exportedFiles += writeVerified(txtPath, TEXT_MIME_TYPE) { output ->
-                    output.write(transcript.text.toByteArray(Charsets.UTF_8))
+                    output.write(
+                        renderTranscriptText(transcript.text, romanizedText).toByteArray(Charsets.UTF_8),
+                    )
                 }
                 exportedFiles += writeVerified(srtPath, TEXT_MIME_TYPE) { output ->
-                    output.write(renderSrt(transcript.spans).toByteArray(Charsets.UTF_8))
+                    output.write(renderSrt(romanizedSpans).toByteArray(Charsets.UTF_8))
                 }
                 val document = ExportTranscriptDocument(
                     sessionId = transcript.sessionId,
@@ -121,7 +128,8 @@ internal class ExportManager(
                     revisionCount = transcript.revisionCount,
                     qualityFlags = transcript.qualityFlags,
                     text = transcript.text,
-                    spans = transcript.spans,
+                    romanizedText = romanizedText,
+                    spans = romanizedSpans,
                 )
                 exportedFiles += writeVerified(jsonPath, JSON_MIME_TYPE) { output ->
                     output.write(JSON.encodeToString(document).toByteArray(Charsets.UTF_8))
@@ -209,10 +217,22 @@ internal class ExportManager(
         spans.sortedWith(compareBy(ExportTranscriptSpan::startTimeMillis, ExportTranscriptSpan::endTimeMillis))
             .mapIndexed { index, span ->
                 val safeText = span.text.replace("\r\n", "\n").replace('\r', '\n').replace('\n', ' ')
+                val safeRomanizedText = span.romanizedText
+                    .replace("\r\n", "\n")
+                    .replace('\r', '\n')
+                    .replace('\n', ' ')
+                val cueText = if (safeRomanizedText == safeText) {
+                    safeText
+                } else {
+                    "$safeText\n$safeRomanizedText"
+                }
                 "${index + 1}\n${formatSrtTimestamp(span.startTimeMillis)} --> " +
-                    "${formatSrtTimestamp(span.endTimeMillis)}\n$safeText"
+                    "${formatSrtTimestamp(span.endTimeMillis)}\n$cueText"
             }
             .joinToString("\n\n", postfix = if (spans.isEmpty()) "" else "\n")
+
+    private fun renderTranscriptText(text: String, romanizedText: String): String =
+        if (romanizedText == text) text else "$text\n\nRomanized:\n$romanizedText"
 
     private fun formatSrtTimestamp(milliseconds: Long): String {
         val hours = milliseconds / MILLIS_PER_HOUR

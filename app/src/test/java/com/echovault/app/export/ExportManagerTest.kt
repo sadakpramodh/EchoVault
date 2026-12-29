@@ -23,6 +23,8 @@ class ExportManagerTest {
         val sourceFile = File(segmentDirectory, "segment-000001.aac").apply {
             writeBytes(byteArrayOf(1, 2, 3, 4))
         }
+        val transcriptText = "నేను ఇంటికి వెళ్తున్నాను"
+        val romanizedTranscriptText = "nenu intiki veltunnanu"
         val segment = ExportSourceSegment(
             sessionId = sessionId,
             segmentIndex = 1,
@@ -40,18 +42,18 @@ class ExportManagerTest {
         val transcript = ExportSourceTranscript(
             sessionId = sessionId,
             segmentIndex = 1,
-            languageTags = listOf("en"),
-            modelId = "whisper-base-multilingual",
+            languageTags = listOf("te"),
+            modelId = "indicconformer-te",
             modelRevision = "a".repeat(64),
             revisionCount = 2,
             qualityFlags = listOf("revision_history_present"),
-            text = "Hello world",
+            text = transcriptText,
             spans = listOf(
                 ExportTranscriptSpan(
                     startTimeMillis = 100,
                     endTimeMillis = 850,
-                    text = "Hello world",
-                    languageTag = "en",
+                    text = transcriptText,
+                    languageTag = "te",
                     confidence = null,
                 ),
             ),
@@ -71,9 +73,13 @@ class ExportManagerTest {
             )
 
             val transcriptRoot = File(exportRoot, "transcripts/$sessionId")
-            assertEquals("Hello world", File(transcriptRoot, "segment-000001.txt").readText())
             assertEquals(
-                "1\n00:00:00,100 --> 00:00:00,850\nHello world\n",
+                "$transcriptText\n\nRomanized:\n$romanizedTranscriptText",
+                File(transcriptRoot, "segment-000001.txt").readText(),
+            )
+            assertEquals(
+                "1\n00:00:00,100 --> 00:00:00,850\n" +
+                    "$transcriptText\n$romanizedTranscriptText\n",
                 File(transcriptRoot, "segment-000001.srt").readText(),
             )
             val manifest = Json.decodeFromString(
@@ -81,7 +87,7 @@ class ExportManagerTest {
                 File(exportRoot, "manifest.json").readText(),
             )
             val transcriptRecord = manifest.transcripts.single()
-            assertEquals(listOf("en"), transcriptRecord.languageTags)
+            assertEquals(listOf("te"), transcriptRecord.languageTags)
             assertEquals(listOf("revision_history_present"), transcriptRecord.qualityFlags)
             assertEquals(2, transcriptRecord.revisionCount)
             assertEquals(1, result.transcriptCount)
@@ -90,7 +96,12 @@ class ExportManagerTest {
                 File(transcriptRoot, "segment-000001.json").readText(),
             )
             assertEquals(transcript.text, document.text)
-            assertEquals(transcript.spans, document.spans)
+            assertEquals(2, document.schemaVersion)
+            assertEquals(romanizedTranscriptText, document.romanizedText)
+            assertEquals(
+                transcript.spans.map { it.copy(romanizedText = romanizedTranscriptText) },
+                document.spans,
+            )
             manifest.files.forEach { record ->
                 val file = File(exportRoot, record.path)
                 assertEquals(record.byteCount, file.length())

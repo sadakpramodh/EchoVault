@@ -64,7 +64,7 @@ def _srt_timestamp(milliseconds: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-def _render_srt(spans: list[dict[str, Any]]) -> str:
+def _render_srt(spans: list[dict[str, Any]], include_romanized: bool = False) -> str:
     ordered = sorted(
         spans,
         key=lambda span: (span["startTimeMillis"], span["endTimeMillis"]),
@@ -72,6 +72,10 @@ def _render_srt(spans: list[dict[str, Any]]) -> str:
     blocks = []
     for index, span in enumerate(ordered, start=1):
         text = span["text"].replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+        if include_romanized:
+            romanized_text = span["romanizedText"].replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+            if romanized_text != text:
+                text = f"{text}\n{romanized_text}"
         blocks.append(
             f"{index}\n{_srt_timestamp(span['startTimeMillis'])} --> "
             f"{_srt_timestamp(span['endTimeMillis'])}\n{text}"
@@ -284,8 +288,9 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
             declared_transcript_paths.add(relative_path)
 
         document = _read_json(_safe_file(root, paths["jsonPath"]))
+        document_version = document.get("schemaVersion")
         if (
-            document.get("schemaVersion") != 1
+            document_version not in (1, 2)
             or document.get("sessionId") != session_id
             or document.get("segmentIndex") != segment_index
             or document.get("languageTags") != language_tags
@@ -295,6 +300,7 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
             or document.get("qualityFlags") != quality_flags
             or not isinstance(document.get("text"), str)
             or not isinstance(document.get("spans"), list)
+            or (document_version == 2 and not isinstance(document.get("romanizedText"), str))
         ):
             raise VerificationError("Transcript JSON does not match its manifest metadata.")
         spans = document["spans"]
@@ -314,6 +320,10 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
                 or end <= start
                 or not isinstance(span.get("text"), str)
                 or not span["text"]
+                or (
+                    document_version == 2
+                    and not isinstance(span.get("romanizedText"), str)
+                )
                 or (language_tag is not None and (
                     not isinstance(language_tag, str)
                     or not LANGUAGE_TAG_PATTERN.fullmatch(language_tag)
@@ -326,9 +336,17 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
                 ))
             ):
                 raise VerificationError("Invalid transcript span metadata.")
-        if _read_text(_safe_file(root, paths["txtPath"])) != document["text"]:
+        expected_txt = document["text"]
+        if document_version == 2 and document["romanizedText"] != document["text"]:
+            expected_txt = (
+                f"{document['text']}\n\nRomanized:\n{document['romanizedText']}"
+            )
+        if _read_text(_safe_file(root, paths["txtPath"])) != expected_txt:
             raise VerificationError("Transcript TXT does not match the JSON transcript.")
-        if _read_text(_safe_file(root, paths["srtPath"])) != _render_srt(spans):
+        if _read_text(_safe_file(root, paths["srtPath"])) != _render_srt(
+            spans,
+            include_romanized=document_version == 2,
+        ):
             raise VerificationError("Transcript SRT does not match the JSON timestamps and text.")
 
     unlisted_transcript_paths = {

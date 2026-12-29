@@ -151,7 +151,15 @@ internal fun TranscriptionScreen(
                 val transcripts = when {
                     query.isBlank() -> repository.transcripts()
                     searchQuery.isBlank() -> emptyList()
-                    else -> repository.searchTranscripts(searchQuery)
+                    else -> {
+                        val exactMatches = repository.searchTranscripts(searchQuery)
+                        val romanizedMatches = repository.transcripts().filter {
+                            TeluguRomanizer.matchesSearch(it.text, query)
+                        }
+                        (exactMatches + romanizedMatches)
+                            .distinctBy { it.transcriptId }
+                            .sortedByDescending { it.updatedWallTimeMillis }
+                    }
                 }
                 transcripts.mapNotNull { transcript ->
                     val session = sessions[transcript.sessionId] ?: return@mapNotNull null
@@ -646,6 +654,15 @@ internal fun TranscriptionScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 4,
                             )
+                            val romanizedText = TeluguRomanizer.transliterate(entry.transcript.text)
+                            if (romanizedText != entry.transcript.text) {
+                                Text(
+                                    "Romanized · $romanizedText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 4,
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(
                                     onClick = { selectedTranscriptId = entry.transcript.transcriptId },
@@ -720,8 +737,13 @@ internal fun TranscriptionScreen(
                             Text(formatPosition(entry.segment.durationMillis), style = MaterialTheme.typography.labelMedium)
                         }
                         activeSpan?.let {
+                            val romanizedText = TeluguRomanizer.transliterate(it.text)
                             Text(
-                                "Now playing · ${it.text}",
+                                if (romanizedText == it.text) {
+                                    "Now playing · ${it.text}"
+                                } else {
+                                    "Now playing · ${it.text}\nRomanized · $romanizedText"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -730,6 +752,10 @@ internal fun TranscriptionScreen(
                         Text("Tap a phrase to seek", style = MaterialTheme.typography.labelLarge)
                         if (entry.spans.isEmpty()) {
                             Text(entry.transcript.text, style = MaterialTheme.typography.bodyMedium)
+                            val romanizedText = TeluguRomanizer.transliterate(entry.transcript.text)
+                            if (romanizedText != entry.transcript.text) {
+                                Text("Romanized · $romanizedText", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
                             entry.spans.forEach { span ->
                                 val displaySpan = span.toTranscriptSpan()
@@ -761,7 +787,17 @@ internal fun TranscriptionScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
-                                        Text(span.text, style = MaterialTheme.typography.bodyMedium)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(span.text, style = MaterialTheme.typography.bodyMedium)
+                                            val romanizedText = TeluguRomanizer.transliterate(span.text)
+                                            if (romanizedText != span.text) {
+                                                Text(
+                                                    romanizedText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -774,6 +810,14 @@ internal fun TranscriptionScreen(
                             label = { Text("Edit transcript") },
                             minLines = 3,
                         )
+                        val editedRomanizedText = TeluguRomanizer.transliterate(editedText)
+                        if (editedRomanizedText != editedText) {
+                            Text(
+                                "Romanized preview · $editedRomanizedText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Button(
                             enabled = editedText.isNotBlank() &&
                                 editedText != entry.transcript.text,
@@ -814,6 +858,14 @@ internal fun TranscriptionScreen(
                                         style = MaterialTheme.typography.labelLarge,
                                     )
                                     Text(revision.text, style = MaterialTheme.typography.bodySmall)
+                                    val romanizedText = TeluguRomanizer.transliterate(revision.text)
+                                    if (romanizedText != revision.text) {
+                                        Text(
+                                            "Romanized · $romanizedText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                     TextButton(
                                         enabled = revision.text != entry.transcript.text,
                                         onClick = {

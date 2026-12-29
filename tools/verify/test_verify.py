@@ -110,6 +110,47 @@ class VerifyExportTest(unittest.TestCase):
             verified = verify_export(root)
             self.assertEqual(["en"], verified["transcripts"][0]["languageTags"])
 
+            telugu_text = "నేను ఇంటికి వెళ్తున్నాను"
+            romanized_text = "nenu intiki veltunnanu"
+            document.update(
+                schemaVersion=2,
+                languageTags=["te"],
+                modelId="indicconformer-te",
+                text=telugu_text,
+                romanizedText=romanized_text,
+            )
+            document["spans"][0].update(
+                text=telugu_text,
+                languageTag="te",
+                romanizedText=romanized_text,
+            )
+            json_path.write_text(json.dumps(document), encoding="utf-8")
+            (transcript_root / "segment-000001.txt").write_text(
+                f"{telugu_text}\n\nRomanized:\n{romanized_text}",
+                encoding="utf-8",
+            )
+            (transcript_root / "segment-000001.srt").write_text(
+                f"1\n00:00:00,100 --> 00:00:00,850\n{telugu_text}\n{romanized_text}\n",
+                encoding="utf-8",
+            )
+            manifest["transcripts"][0].update(
+                languageTags=["te"],
+                modelId="indicconformer-te",
+            )
+            manifest["files"] = []
+            for relative_path, file_path in file_paths:
+                contents = file_path.read_bytes()
+                manifest["files"].append(
+                    {
+                        "path": relative_path,
+                        "byteCount": len(contents),
+                        "sha256": hashlib.sha256(contents).hexdigest(),
+                    }
+                )
+            save_manifest()
+            verified = verify_export(root)
+            self.assertEqual(["te"], verified["transcripts"][0]["languageTags"])
+
             manifest["encryptedBundle"] = True
             manifest["segments"][0]["encrypted"] = True
             save_manifest()

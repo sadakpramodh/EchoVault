@@ -22,6 +22,7 @@ internal data class ExportTranscriptSpan(
     val text: String,
     val languageTag: String?,
     val confidence: Float?,
+    val romanizedText: String = text,
 )
 
 internal data class ExportSourceSegment(
@@ -114,7 +115,7 @@ internal data class ExportTranscriptRecord(
 
 @Serializable
 internal data class ExportTranscriptDocument(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val sessionId: String,
     val segmentIndex: Int,
     val languageTags: List<String>,
@@ -123,6 +124,7 @@ internal data class ExportTranscriptDocument(
     val revisionCount: Int,
     val qualityFlags: List<String>,
     val text: String,
+    val romanizedText: String = text,
     val spans: List<ExportTranscriptSpan>,
 )
 
