@@ -3,15 +3,22 @@ package com.echovault.app.storage
 import android.content.Context
 import com.echovault.app.crypto.RecordingAssociatedData
 import com.echovault.app.crypto.SessionCrypto
+import com.echovault.app.transcription.TranscriptionJob
+import com.echovault.app.transcription.TranscriptionJobSpec
+import com.echovault.app.transcription.TranscriptionJobState
+import com.echovault.app.transcription.TranscriptionJobStore
+import com.echovault.app.transcription.TranscriptSpan
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 
 internal class RecordingCatalogRepository(
     context: Context,
     sessionCrypto: SessionCrypto? = null,
     databaseOverride: RecordingCatalogDatabase? = null,
-) {
+) : TranscriptionJobStore {
     private val appContext = context.applicationContext
     private val sessionsDirectory = File(appContext.filesDir, SESSIONS_DIRECTORY)
     private val crypto = sessionCrypto
@@ -88,8 +95,13 @@ internal class RecordingCatalogRepository(
     fun transcript(sessionId: String, segmentIndex: Int): TranscriptEntity? =
         dao.transcript(sessionId, segmentIndex)
 
+    fun transcripts(): List<TranscriptEntity> = dao.transcripts()
+
     fun transcriptRevisions(transcriptId: Long): List<TranscriptRevisionEntity> =
         dao.transcriptRevisions(transcriptId)
+
+    fun transcriptSegments(transcriptId: Long): List<TranscriptSegmentEntity> =
+        dao.transcriptSegments(transcriptId)
 
     fun searchTranscripts(query: String): List<TranscriptEntity> =
         if (query.isBlank()) emptyList() else dao.searchTranscripts(query)
@@ -112,42 +124,192 @@ internal class RecordingCatalogRepository(
             ?: throw IOException("The selected audio segment is no longer in the library.")
         var saved: TranscriptEntity? = null
         database.runInTransaction {
-            val existing = dao.transcript(sessionId, segmentIndex)
-            val updated = if (existing == null) {
-                val candidate = TranscriptEntity(
-                    sessionId = sessionId,
-                    segmentIndex = segment.segmentIndex,
-                    languageTag = languageTag,
-                    modelId = modelId,
-                    modelRevision = modelRevision,
-                    text = text,
-                    createdWallTimeMillis = createdWallTimeMillis,
-                    updatedWallTimeMillis = createdWallTimeMillis,
-                )
-                candidate.copy(transcriptId = dao.insertTranscript(candidate))
-            } else {
-                existing.copy(
-                    languageTag = languageTag,
-                    modelId = modelId,
-                    modelRevision = modelRevision,
-                    text = text,
-                    updatedWallTimeMillis = createdWallTimeMillis,
-                ).also(dao::updateTranscript)
-            }
-            dao.insertTranscriptRevision(
-                TranscriptRevisionEntity(
-                    transcriptId = updated.transcriptId,
-                    revisionNumber = dao.transcriptRevisions(updated.transcriptId).size + 1,
-                    languageTag = languageTag,
-                    modelId = modelId,
-                    modelRevision = modelRevision,
-                    text = text,
-                    createdWallTimeMillis = createdWallTimeMillis,
-                ),
+            saved = saveTranscriptInTransaction(
+                segment = segment,
+                languageTag = languageTag,
+                modelId = modelId,
+                modelRevision = modelRevision,
+                text = text,
+                createdWallTimeMillis = createdWallTimeMillis,
             )
-            saved = updated
         }
         return saved ?: throw IllegalStateException("Transcript transaction did not save a result.")
+    }
+
+    override fun enqueue(spec: TranscriptionJobSpec, nowMillis: Long): TranscriptionJob {
+        if (!SAFE_SESSION_ID.matches(spec.sessionId) || nowMillis < 0) {
+            throw IllegalArgumentException("Transcription job metadata is invalid.")
+        }
+        val segment = dao.segment(spec.sessionId, spec.segmentIndex)
+            ?: throw IOException("The selected audio segment is no longer in the library.")
+        if (segment.state == SegmentFileState.CORRUPT ||
+            !segment.sha256.equals(spec.segmentSha256, ignoreCase = true)
+        ) {
+            throw IOException("The selected audio segment is not a matching, usable recording.")
+        }
+
+        database.runInTransaction {
+            dao.insertTranscriptionJob(
+                TranscriptionJobEntity(
+                    jobId = spec.jobId,
+                    sessionId = spec.sessionId,
+                    segmentIndex = spec.segmentIndex,
+                    segmentSha256 = spec.segmentSha256.lowercase(),
+                    modelId = spec.modelId,
+                    modelRevision = spec.modelRevision,
+                    pipelineParameters = spec.pipelineParameters,
+                    state = TranscriptionJobState.QUEUED.name,
+                    attemptCount = 0,
+                    errorCode = null,
+                    createdAtMillis = nowMillis,
+                    updatedAtMillis = nowMillis,
+                ),
+            )
+        }
+        return get(spec.jobId)
+            ?: throw IllegalStateException("The transcription job could not be queued.")
+    }
+
+    override fun get(jobId: String): TranscriptionJob? =
+        dao.transcriptionJob(jobId)?.toTranscriptionJob()
+
+    override fun all(): List<TranscriptionJob> =
+        dao.transcriptionJobs().map { it.toTranscriptionJob() }
+
+    override fun tryStart(jobId: String, nowMillis: Long): Boolean {
+        if (nowMillis < 0) return false
+        return dao.tryStartTranscriptionJob(jobId, nowMillis) == 1
+    }
+
+    override fun checkpoints(jobId: String): Map<Int, List<TranscriptSpan>> =
+        dao.transcriptionCheckpoints(jobId).associate { checkpoint ->
+            checkpoint.chunkIndex to TRANSCRIPT_SPANS_JSON.decodeFromString(
+                ListSerializer(TranscriptSpan.serializer()),
+                checkpoint.spansJson,
+            )
+        }
+
+    override fun checkpoint(
+        jobId: String,
+        chunkIndex: Int,
+        spans: List<TranscriptSpan>,
+        nowMillis: Long,
+    ): Boolean {
+        if (chunkIndex < 0 || nowMillis < 0) return false
+        validateTranscriptSpans(spans)
+        var saved = false
+        database.runInTransaction {
+            if (dao.transcriptionJob(jobId)?.state == TranscriptionJobState.RUNNING.name) {
+                dao.upsertTranscriptionCheckpoint(
+                    TranscriptionCheckpointEntity(
+                        jobId = jobId,
+                        chunkIndex = chunkIndex,
+                        spansJson = TRANSCRIPT_SPANS_JSON.encodeToString(
+                            ListSerializer(TranscriptSpan.serializer()),
+                            spans,
+                        ),
+                        completedAtMillis = nowMillis,
+                    ),
+                )
+                saved = true
+            }
+        }
+        return saved
+    }
+
+    override fun complete(jobId: String, spans: List<TranscriptSpan>, nowMillis: Long): Boolean {
+        if (nowMillis < 0) return false
+        validateTranscriptSpans(spans)
+        var completed = false
+        database.runInTransaction {
+            val job = dao.transcriptionJob(jobId)
+            if (job?.state == TranscriptionJobState.RUNNING.name) {
+                val segment = dao.segment(job.sessionId, job.segmentIndex)
+                if (segment != null && segment.state != SegmentFileState.CORRUPT &&
+                    segment.sha256.equals(job.segmentSha256, ignoreCase = true)
+                ) {
+                    val transcript = saveTranscriptInTransaction(
+                        segment = segment,
+                        languageTag = spans.mapNotNull(TranscriptSpan::languageTag).distinct()
+                            .singleOrNull(),
+                        modelId = job.modelId,
+                        modelRevision = job.modelRevision,
+                        text = spans.joinToString(" ") { it.text },
+                        createdWallTimeMillis = nowMillis,
+                    )
+                    dao.deleteTranscriptSegments(transcript.transcriptId)
+                    if (spans.isNotEmpty()) {
+                        dao.insertTranscriptSegments(
+                            spans.mapIndexed { index, span ->
+                                TranscriptSegmentEntity(
+                                    transcriptId = transcript.transcriptId,
+                                    ordinal = index,
+                                    startTimeMillis = span.startTimeMillis,
+                                    endTimeMillis = span.endTimeMillis,
+                                    text = span.text,
+                                    languageTag = span.languageTag,
+                                    confidence = span.confidence,
+                                    modelId = job.modelId,
+                                    modelRevision = job.modelRevision,
+                                )
+                            },
+                        )
+                    }
+                    completed = dao.changeTranscriptionJobState(
+                        jobId = jobId,
+                        allowedStates = listOf(TranscriptionJobState.RUNNING.name),
+                        state = TranscriptionJobState.COMPLETED.name,
+                        errorCode = null,
+                        nowMillis = nowMillis,
+                    ) == 1
+                }
+            }
+        }
+        return completed
+    }
+
+    override fun fail(jobId: String, errorCode: String, nowMillis: Long): Boolean {
+        if (nowMillis < 0 || errorCode.isBlank()) return false
+        return dao.changeTranscriptionJobState(
+            jobId = jobId,
+            allowedStates = listOf(TranscriptionJobState.RUNNING.name),
+            state = TranscriptionJobState.FAILED.name,
+            errorCode = errorCode,
+            nowMillis = nowMillis,
+        ) == 1
+    }
+
+    override fun cancel(jobId: String, nowMillis: Long): Boolean {
+        if (nowMillis < 0) return false
+        return dao.changeTranscriptionJobState(
+            jobId = jobId,
+            allowedStates = listOf(
+                TranscriptionJobState.QUEUED.name,
+                TranscriptionJobState.RUNNING.name,
+            ),
+            state = TranscriptionJobState.CANCELLED.name,
+            errorCode = null,
+            nowMillis = nowMillis,
+        ) == 1
+    }
+
+    override fun retry(jobId: String, nowMillis: Long): Boolean {
+        if (nowMillis < 0) return false
+        return dao.changeTranscriptionJobState(
+            jobId = jobId,
+            allowedStates = listOf(
+                TranscriptionJobState.FAILED.name,
+                TranscriptionJobState.CANCELLED.name,
+            ),
+            state = TranscriptionJobState.QUEUED.name,
+            errorCode = null,
+            nowMillis = nowMillis,
+        ) == 1
+    }
+
+    override fun requeueInterrupted(jobId: String, nowMillis: Long): Boolean {
+        if (nowMillis < 0) return false
+        return dao.requeueInterruptedTranscriptionJob(jobId, nowMillis) == 1
     }
 
     fun waveformPeaks(segment: AudioSegmentEntity): ByteArray? {
@@ -319,11 +481,26 @@ internal class RecordingCatalogRepository(
 
     fun rebuildFromSidecars(): CatalogSnapshot {
         val snapshot = CatalogRebuilder(sessionsDirectory, crypto).rebuild()
+        val desiredSegments = snapshot.segments.associateBy {
+            SegmentKey(it.sessionId, it.segmentIndex)
+        }
+        val desiredSessionIds = snapshot.sessions.map { it.sessionId }.toSet()
         database.runInTransaction {
+            val existingSessions = dao.sessions()
+            existingSessions
+                .flatMap { session -> dao.segments(session.sessionId) }
+                .forEach { existing ->
+                    val key = SegmentKey(existing.sessionId, existing.segmentIndex)
+                    val rebuilt = desiredSegments[key]
+                    if (rebuilt == null || !rebuilt.sha256.equals(existing.sha256, ignoreCase = true)) {
+                        dao.deleteSegment(key.sessionId, key.segmentIndex)
+                    }
+                }
+            existingSessions
+                .filterNot { it.sessionId in desiredSessionIds }
+                .forEach { dao.deleteSession(it.sessionId) }
             dao.deleteAllGaps()
             dao.deleteAllBookmarks()
-            dao.deleteAllSegments()
-            dao.deleteAllSessions()
             dao.upsertSessions(snapshot.sessions.map { it.toEntity() })
             dao.upsertSegments(snapshot.segments.map { it.toEntity() })
             dao.upsertGaps(snapshot.gaps)
@@ -331,6 +508,76 @@ internal class RecordingCatalogRepository(
         }
         return snapshot
     }
+
+    private fun saveTranscriptInTransaction(
+        segment: AudioSegmentEntity,
+        languageTag: String?,
+        modelId: String,
+        modelRevision: String,
+        text: String,
+        createdWallTimeMillis: Long,
+    ): TranscriptEntity {
+        val existing = dao.transcript(segment.sessionId, segment.segmentIndex)
+        val updated = if (existing == null) {
+            val candidate = TranscriptEntity(
+                sessionId = segment.sessionId,
+                segmentIndex = segment.segmentIndex,
+                languageTag = languageTag,
+                modelId = modelId,
+                modelRevision = modelRevision,
+                text = text,
+                createdWallTimeMillis = createdWallTimeMillis,
+                updatedWallTimeMillis = createdWallTimeMillis,
+            )
+            candidate.copy(transcriptId = dao.insertTranscript(candidate))
+        } else {
+            existing.copy(
+                languageTag = languageTag,
+                modelId = modelId,
+                modelRevision = modelRevision,
+                text = text,
+                updatedWallTimeMillis = createdWallTimeMillis,
+            ).also(dao::updateTranscript)
+        }
+        dao.insertTranscriptRevision(
+            TranscriptRevisionEntity(
+                transcriptId = updated.transcriptId,
+                revisionNumber = dao.transcriptRevisions(updated.transcriptId).size + 1,
+                languageTag = languageTag,
+                modelId = modelId,
+                modelRevision = modelRevision,
+                text = text,
+                createdWallTimeMillis = createdWallTimeMillis,
+            ),
+        )
+        return updated
+    }
+
+    private fun validateTranscriptSpans(spans: List<TranscriptSpan>) {
+        require(spans.all { span ->
+            span.startTimeMillis >= 0 &&
+                span.endTimeMillis > span.startTimeMillis &&
+                span.text.isNotBlank() &&
+                (span.confidence == null || span.confidence in 0f..1f)
+        }) { "Transcript segment metadata is invalid." }
+    }
+
+    private fun TranscriptionJobEntity.toTranscriptionJob(): TranscriptionJob =
+        TranscriptionJob(
+            spec = TranscriptionJobSpec(
+                sessionId = sessionId,
+                segmentIndex = segmentIndex,
+                segmentSha256 = segmentSha256,
+                modelId = modelId,
+                modelRevision = modelRevision,
+                pipelineParameters = pipelineParameters,
+            ),
+            state = TranscriptionJobState.valueOf(state),
+            attemptCount = attemptCount,
+            errorCode = errorCode,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis,
+        )
 
     private fun SessionSidecar.toEntity() = RecordingSessionEntity(
         sessionId = sessionId,
@@ -498,6 +745,7 @@ internal class RecordingCatalogRepository(
     }
 
     private companion object {
+        val TRANSCRIPT_SPANS_JSON = Json { encodeDefaults = true }
         const val SESSIONS_DIRECTORY = "sessions"
         const val SESSION_SIDECAR_NAME = "session.json"
         const val GAPS_SIDECAR_NAME = "gaps.json"

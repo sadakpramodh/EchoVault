@@ -16,9 +16,11 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.echovault.app.crypto.SessionCrypto
+import com.echovault.app.transcription.TranscriptSpan
 import java.io.File
 import java.io.IOException
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
@@ -161,6 +163,78 @@ internal data class TranscriptRevisionEntity(
     val createdWallTimeMillis: Long,
 )
 
+@Entity(
+    tableName = "transcript_segments",
+    foreignKeys = [
+        ForeignKey(
+            entity = TranscriptEntity::class,
+            parentColumns = ["transcriptId"],
+            childColumns = ["transcriptId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("transcriptId")],
+)
+internal data class TranscriptSegmentEntity(
+    @PrimaryKey(autoGenerate = true) val transcriptSegmentId: Long = 0,
+    val transcriptId: Long,
+    val ordinal: Int,
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val text: String,
+    val languageTag: String?,
+    val confidence: Float?,
+    val modelId: String,
+    val modelRevision: String,
+)
+
+@Entity(
+    tableName = "transcription_jobs",
+    foreignKeys = [
+        ForeignKey(
+            entity = AudioSegmentEntity::class,
+            parentColumns = ["sessionId", "segmentIndex"],
+            childColumns = ["sessionId", "segmentIndex"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["sessionId", "segmentIndex"])],
+)
+internal data class TranscriptionJobEntity(
+    @PrimaryKey val jobId: String,
+    val sessionId: String,
+    val segmentIndex: Int,
+    val segmentSha256: String,
+    val modelId: String,
+    val modelRevision: String,
+    val pipelineParameters: String,
+    val state: String,
+    val attemptCount: Int,
+    val errorCode: String?,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+)
+
+@Entity(
+    tableName = "transcription_checkpoints",
+    primaryKeys = ["jobId", "chunkIndex"],
+    foreignKeys = [
+        ForeignKey(
+            entity = TranscriptionJobEntity::class,
+            parentColumns = ["jobId"],
+            childColumns = ["jobId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("jobId")],
+)
+internal data class TranscriptionCheckpointEntity(
+    val jobId: String,
+    val chunkIndex: Int,
+    val spansJson: String,
+    val completedAtMillis: Long,
+)
+
 @Fts4(contentEntity = TranscriptEntity::class)
 @Entity(tableName = "transcript_fts")
 internal data class TranscriptFtsEntity(
@@ -169,16 +243,16 @@ internal data class TranscriptFtsEntity(
 
 @Dao
 internal interface RecordingCatalogDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     fun upsertSession(session: RecordingSessionEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     fun upsertSessions(sessions: List<RecordingSessionEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     fun upsertSegments(segments: List<AudioSegmentEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     fun upsertSegment(segment: AudioSegmentEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -202,10 +276,73 @@ internal interface RecordingCatalogDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insertTranscriptRevision(revision: TranscriptRevisionEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertTranscriptionJob(job: TranscriptionJobEntity)
+
+    @Query("SELECT * FROM transcription_jobs WHERE jobId = :jobId")
+    fun transcriptionJob(jobId: String): TranscriptionJobEntity?
+
+    @Query("SELECT * FROM transcription_jobs ORDER BY createdAtMillis")
+    fun transcriptionJobs(): List<TranscriptionJobEntity>
+
+    @Query(
+        """
+        UPDATE transcription_jobs
+        SET state = 'RUNNING', attemptCount = attemptCount + 1, errorCode = NULL,
+            updatedAtMillis = :nowMillis
+        WHERE jobId = :jobId AND state = 'QUEUED'
+        """,
+    )
+    fun tryStartTranscriptionJob(jobId: String, nowMillis: Long): Int
+
+    @Query(
+        """
+        UPDATE transcription_jobs
+        SET state = 'QUEUED', errorCode = NULL, updatedAtMillis = :nowMillis
+        WHERE jobId = :jobId AND state = 'RUNNING'
+        """,
+    )
+    fun requeueInterruptedTranscriptionJob(jobId: String, nowMillis: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertTranscriptionCheckpoint(checkpoint: TranscriptionCheckpointEntity)
+
+    @Query(
+        "SELECT * FROM transcription_checkpoints WHERE jobId = :jobId ORDER BY chunkIndex",
+    )
+    fun transcriptionCheckpoints(jobId: String): List<TranscriptionCheckpointEntity>
+
+    @Query(
+        """
+        UPDATE transcription_jobs
+        SET state = :state, errorCode = :errorCode, updatedAtMillis = :nowMillis
+        WHERE jobId = :jobId AND state IN (:allowedStates)
+        """,
+    )
+    fun changeTranscriptionJobState(
+        jobId: String,
+        allowedStates: List<String>,
+        state: String,
+        errorCode: String?,
+        nowMillis: Long,
+    ): Int
+
+    @Query("SELECT * FROM transcript_segments WHERE transcriptId = :transcriptId ORDER BY ordinal")
+    fun transcriptSegments(transcriptId: Long): List<TranscriptSegmentEntity>
+
+    @Query("DELETE FROM transcript_segments WHERE transcriptId = :transcriptId")
+    fun deleteTranscriptSegments(transcriptId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertTranscriptSegments(segments: List<TranscriptSegmentEntity>)
+
     @Query(
         "SELECT * FROM transcripts WHERE sessionId = :sessionId AND segmentIndex = :segmentIndex",
     )
     fun transcript(sessionId: String, segmentIndex: Int): TranscriptEntity?
+
+    @Query("SELECT * FROM transcripts ORDER BY updatedWallTimeMillis DESC")
+    fun transcripts(): List<TranscriptEntity>
 
     @Query("SELECT * FROM transcript_revisions WHERE transcriptId = :transcriptId ORDER BY revisionNumber")
     fun transcriptRevisions(transcriptId: Long): List<TranscriptRevisionEntity>
@@ -272,6 +409,9 @@ internal interface RecordingCatalogDao {
 
     @Query("DELETE FROM recording_sessions")
     fun deleteAllSessions()
+
+    @Query("DELETE FROM recording_sessions WHERE sessionId = :sessionId")
+    fun deleteSession(sessionId: String)
 }
 
 internal class RecordingCatalogConverters {
@@ -303,9 +443,12 @@ internal class RecordingCatalogConverters {
         RecordingBookmarkEntity::class,
         TranscriptEntity::class,
         TranscriptRevisionEntity::class,
+        TranscriptSegmentEntity::class,
+        TranscriptionJobEntity::class,
+        TranscriptionCheckpointEntity::class,
         TranscriptFtsEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(RecordingCatalogConverters::class)
@@ -354,7 +497,7 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                     DATABASE_NAME,
                 )
                     .openHelperFactory(SupportOpenHelperFactory(password))
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
             } catch (failure: Exception) {
@@ -515,6 +658,76 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                         VALUES (NEW.`rowid`, NEW.`text`);
                     END
                     """.trimIndent(),
+                )
+            }
+        }
+
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transcript_segments` (
+                        `transcriptSegmentId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transcriptId` INTEGER NOT NULL,
+                        `ordinal` INTEGER NOT NULL,
+                        `startTimeMillis` INTEGER NOT NULL,
+                        `endTimeMillis` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `languageTag` TEXT,
+                        `confidence` REAL,
+                        `modelId` TEXT NOT NULL,
+                        `modelRevision` TEXT NOT NULL,
+                        FOREIGN KEY(`transcriptId`) REFERENCES `transcripts`(`transcriptId`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transcript_segments_transcriptId` " +
+                        "ON `transcript_segments` (`transcriptId`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transcription_jobs` (
+                        `jobId` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `segmentIndex` INTEGER NOT NULL,
+                        `segmentSha256` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `modelRevision` TEXT NOT NULL,
+                        `pipelineParameters` TEXT NOT NULL,
+                        `state` TEXT NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `errorCode` TEXT,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`jobId`),
+                        FOREIGN KEY(`sessionId`, `segmentIndex`)
+                            REFERENCES `audio_segments`(`sessionId`, `segmentIndex`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transcription_jobs_sessionId_segmentIndex` " +
+                        "ON `transcription_jobs` (`sessionId`, `segmentIndex`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transcription_checkpoints` (
+                        `jobId` TEXT NOT NULL,
+                        `chunkIndex` INTEGER NOT NULL,
+                        `spansJson` TEXT NOT NULL,
+                        `completedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`jobId`, `chunkIndex`),
+                        FOREIGN KEY(`jobId`) REFERENCES `transcription_jobs`(`jobId`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transcription_checkpoints_jobId` " +
+                        "ON `transcription_checkpoints` (`jobId`)",
                 )
             }
         }

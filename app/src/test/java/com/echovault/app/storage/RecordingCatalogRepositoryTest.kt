@@ -1,6 +1,7 @@
 package com.echovault.app.storage
 
 import androidx.room.Room
+import com.echovault.app.transcription.TranscriptionJobSpec
 import java.io.File
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -75,9 +76,102 @@ class RecordingCatalogRepositoryTest {
                 corrected,
                 repository.searchTranscripts("\"నమస్కారం\"").single(),
             )
-            assertEquals(2, repository.transcriptRevisions(corrected.transcriptId).size)
+            val restored = repository.saveTranscript(
+                sessionId = sessionId,
+                segmentIndex = 1,
+                languageTag = initial.languageTag,
+                modelId = "user-edit",
+                modelRevision = "manual",
+                text = initial.text,
+                createdWallTimeMillis = started + 10_003,
+            )
+            assertEquals(initial.text, restored.text)
+            assertEquals(3, repository.transcriptRevisions(restored.transcriptId).size)
+            assertEquals(restored, repository.searchTranscripts("\"నమస్కారం\"").single())
         } finally {
             database.close()
+        }
+    }
+
+    @Test
+    fun sidecarRebuildPreservesDerivedTranscriptAndQueueForUnchangedAudio() {
+        val context = RuntimeEnvironment.getApplication()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            RecordingCatalogDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        val sessionId = UUID.randomUUID().toString()
+        val started = 1_735_000_000_000L
+        val sessionDirectory = File(context.filesDir, "sessions/$sessionId").apply { mkdirs() }
+        val audioFile = File(sessionDirectory, "segment-000001.aac").apply {
+            writeBytes(byteArrayOf(1, 2, 3, 4))
+        }
+        val session = SessionSidecar(
+            sessionId = sessionId,
+            startedWallTimeMillis = started,
+            startedElapsedRealtimeNanos = 10_000_000_000L,
+            timeZoneId = "UTC",
+            state = PersistedSessionState.STOPPED,
+            endedWallTimeMillis = started + 1_000,
+        )
+        val segment = SegmentSidecar(
+            sessionId = sessionId,
+            segmentIndex = 1,
+            fileName = audioFile.name,
+            sessionStartedWallTimeMillis = started,
+            sessionStartedElapsedRealtimeNanos = session.startedElapsedRealtimeNanos,
+            sessionTimeZoneId = session.timeZoneId,
+            startWallTimeMillis = started,
+            startElapsedRealtimeNanos = session.startedElapsedRealtimeNanos,
+            timeZoneId = session.timeZoneId,
+            sampleCount = 16_000,
+            sampleRateHz = 16_000,
+            durationMillis = 1_000,
+            byteCount = audioFile.length(),
+            sha256 = DurableFileOperations.sha256(audioFile),
+        )
+        DurableFileOperations.writeAtomically(
+            File(sessionDirectory, "session.json"),
+            RecordingMetadataCodec.encode(session),
+        )
+        DurableFileOperations.writeAtomically(
+            File(sessionDirectory, "segment-000001.json"),
+            RecordingMetadataCodec.encode(segment),
+        )
+        val repository = RecordingCatalogRepository(context, databaseOverride = database)
+
+        try {
+            repository.rebuildFromSidecars()
+            val transcript = repository.saveTranscript(
+                sessionId = sessionId,
+                segmentIndex = 1,
+                languageTag = "en",
+                modelId = "test-model",
+                modelRevision = "test-revision",
+                text = "derived words survive index rebuild",
+                createdWallTimeMillis = started + 1_001,
+            )
+            val queued = repository.enqueue(
+                TranscriptionJobSpec(
+                    sessionId = sessionId,
+                    segmentIndex = 1,
+                    segmentSha256 = segment.sha256,
+                    modelId = "test-model",
+                    modelRevision = "test-revision",
+                    pipelineParameters = "test-pipeline-v1",
+                ),
+                nowMillis = started + 1_002,
+            )
+
+            repository.initialize()
+
+            assertEquals(transcript, repository.transcript(sessionId, 1))
+            assertEquals(1, repository.transcriptRevisions(transcript.transcriptId).size)
+            assertEquals(transcript, repository.searchTranscripts("\"derived\"").single())
+            assertEquals(queued, repository.get(queued.spec.jobId))
+        } finally {
+            database.close()
+            File(context.filesDir, "sessions/$sessionId").deleteRecursively()
         }
     }
 
