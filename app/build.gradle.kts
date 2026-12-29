@@ -113,6 +113,7 @@ dependencies {
     implementation(libs.media3.common)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.biometric)
+    implementation(libs.androidx.fragment)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(files(sherpaOnnxAarFile))
     ksp(libs.androidx.room.compiler)
