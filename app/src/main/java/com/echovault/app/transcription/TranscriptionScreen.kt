@@ -87,6 +87,19 @@ private data class TranscriptEntry(
     val gaps: List<RecordingGapEntity>,
 )
 
+internal fun completedTranscriptJobVersions(jobs: List<TranscriptionJob>): Map<String, Long> =
+    jobs.asSequence()
+        .filter { it.state == TranscriptionJobState.COMPLETED }
+        .associate { it.spec.jobId to it.updatedAtMillis }
+
+internal fun hasNewlyCompletedTranscription(
+    previousVersions: Map<String, Long>,
+    currentJobs: List<TranscriptionJob>,
+): Boolean = currentJobs.any {
+    it.state == TranscriptionJobState.COMPLETED &&
+        previousVersions[it.spec.jobId] != it.updatedAtMillis
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
@@ -119,6 +132,7 @@ internal fun TranscriptionScreen(
     }
     var offerBackfill by remember { mutableStateOf(false) }
     var refreshVersion by remember { mutableStateOf(0) }
+    var completedJobVersions by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackPositionMillis by remember { mutableStateOf(0L) }
 
@@ -155,6 +169,7 @@ internal fun TranscriptionScreen(
             }
             entries = loaded.first
             jobs = loaded.second
+            completedJobVersions = completedTranscriptJobVersions(loaded.second)
             error = null
         } catch (exception: CancellationException) {
             throw exception
@@ -168,7 +183,14 @@ internal fun TranscriptionScreen(
         while (true) {
             delay(3_000)
             try {
-                jobs = withContext(Dispatchers.IO) { queue.all() }
+                val latestJobs = withContext(Dispatchers.IO) { queue.all() }
+                val transcriptChanged = hasNewlyCompletedTranscription(
+                    completedJobVersions,
+                    latestJobs,
+                )
+                completedJobVersions = completedTranscriptJobVersions(latestJobs)
+                jobs = latestJobs
+                if (transcriptChanged) refreshVersion += 1
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
