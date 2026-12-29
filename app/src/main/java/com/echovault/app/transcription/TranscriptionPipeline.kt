@@ -6,6 +6,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 
+internal const val DEFAULT_PIPELINE_PARAMETERS = "aac=media-codec-v1;vad=energy-v1"
+internal val RETRYABLE_JOB_STATES = setOf(
+    TranscriptionJobState.FAILED,
+    TranscriptionJobState.CANCELLED,
+)
+
 internal enum class TranscriptionJobState {
     QUEUED,
     RUNNING,
@@ -150,10 +156,6 @@ internal class TranscriptionPipeline(
     private val store: TranscriptionJobStore,
     private val recognizer: SpeechRecognizer,
 ) {
-    /**
-     * [timelineStartMillis] is the original recording timeline position for `pcm[0]`.
-     * Recognizer offsets are relative to each supplied chunk and are mapped before checkpointing.
-     */
     suspend fun process(
         jobId: String,
         timelineStartMillis: Long,
@@ -161,6 +163,45 @@ internal class TranscriptionPipeline(
         pcm: FloatArray,
         chunks: List<SpeechChunk>,
         nowMillis: () -> Long,
+    ): PipelineResult = processInternal(
+        jobId = jobId,
+        timelineStartMillis = timelineStartMillis,
+        sampleRateHz = sampleRateHz,
+        pcm = pcm,
+        chunks = chunks,
+        nowMillis = nowMillis,
+        startQueuedJob = true,
+    )
+
+    suspend fun processStarted(
+        jobId: String,
+        timelineStartMillis: Long,
+        sampleRateHz: Int,
+        pcm: FloatArray,
+        chunks: List<SpeechChunk>,
+        nowMillis: () -> Long,
+    ): PipelineResult = processInternal(
+        jobId = jobId,
+        timelineStartMillis = timelineStartMillis,
+        sampleRateHz = sampleRateHz,
+        pcm = pcm,
+        chunks = chunks,
+        nowMillis = nowMillis,
+        startQueuedJob = false,
+    )
+
+    /**
+     * [timelineStartMillis] is the original recording timeline position for `pcm[0]`.
+     * Recognizer offsets are relative to each supplied chunk and are mapped before checkpointing.
+     */
+    private suspend fun processInternal(
+        jobId: String,
+        timelineStartMillis: Long,
+        sampleRateHz: Int,
+        pcm: FloatArray,
+        chunks: List<SpeechChunk>,
+        nowMillis: () -> Long,
+        startQueuedJob: Boolean,
     ): PipelineResult {
         require(timelineStartMillis >= 0)
         require(sampleRateHz > 0)
@@ -170,14 +211,15 @@ internal class TranscriptionPipeline(
         when (existing.state) {
             TranscriptionJobState.COMPLETED -> return PipelineResult(PipelineOutcome.COMPLETED)
             TranscriptionJobState.CANCELLED -> return PipelineResult(PipelineOutcome.CANCELLED)
-            TranscriptionJobState.FAILED -> return PipelineResult(
-                PipelineOutcome.FAILED,
-                existing.errorCode,
-            )
-            TranscriptionJobState.RUNNING -> return PipelineResult(PipelineOutcome.ALREADY_RUNNING)
-            TranscriptionJobState.QUEUED -> Unit
+            TranscriptionJobState.FAILED -> return PipelineResult(PipelineOutcome.FAILED, existing.errorCode)
+            TranscriptionJobState.RUNNING -> if (startQueuedJob) {
+                return PipelineResult(PipelineOutcome.ALREADY_RUNNING)
+            }
+            TranscriptionJobState.QUEUED -> if (!startQueuedJob) {
+                throw IllegalStateException("The transcription job must be running before processing.")
+            }
         }
-        if (!store.tryStart(jobId, nowMillis())) {
+        if (startQueuedJob && !store.tryStart(jobId, nowMillis())) {
             val current = store.get(jobId)
             return when (current?.state) {
                 TranscriptionJobState.COMPLETED -> PipelineResult(PipelineOutcome.COMPLETED)

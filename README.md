@@ -1,6 +1,6 @@
 # EchoVault
 
-EchoVault is a local-first personal AI memory project. The current Android app is an engineering build with user-started offline capture, encrypted segment storage and recovery, playback, verified export, consent onboarding, and optional app lock. It does not contact a network or AI service.
+EchoVault is a local-first personal AI memory project. The current Android app is an engineering build with user-started offline capture, encrypted segment storage and recovery, playback, verified export, consent onboarding, optional app lock, and an on-device transcription implementation that uses user-imported speech models. The app does not download models or contact an AI service.
 
 See [the MVP and architecture document](docs/echovault-mvp-architecture.md) for product principles, scope, and proposed architecture.
 
@@ -57,6 +57,13 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 - Verify an export on a computer with `python tools/verify/verify.py <export-folder>`. For an encrypted bundle, install the optional pinned dependencies from `tools/verify/requirements.txt` and use `--decrypt`; the tool prompts for the recovery passphrase and authenticates/decrypts each segment without writing plaintext audio.
 - EchoVault does not yet import/restore bundles into the app. SAF export, `.m4a` muxing, device-to-computer copying, and physical-device read-back are not yet validated.
 
+### M8 on-device transcription
+
+- Users can import supported speech models through Android's file picker after reviewing the model licence. EchoVault validates the required file layout, test-loads the adapter, stores model files privately, and records per-file SHA-256 and size. Imported files are trusted as supplied by the user; EchoVault does not fetch or update models.
+- Library actions support manual transcription and status/retry/cancel. Automatic transcription can be Off, While charging, or Anytime; it processes only finalized recordings and offers to backfill when enabled. WorkManager applies battery/charging constraints and retries severe thermal conditions.
+- Decoded audio, transcripts, checkpoints, revisions, and search index remain on-device. Model compatibility and real-world performance still require physical-device verification; no accuracy or performance claims are made.
+- Transcript TXT/SRT/JSON export and quality flags are not implemented; current export covers audio and recording metadata.
+
 ### M7 onboarding and hardening
 
 - First launch shows a local-recording, recovery-passphrase, and consent notice. Microphone and notification permissions are still requested only when the user taps Start.
@@ -66,5 +73,5 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 
 ### Engineering limits
 
-- This remains an engineering build. Legacy plaintext audio is not migrated. Clearing app data or losing the device can make encrypted recordings inaccessible. There is no in-app bundle restore or release transcription pipeline. The debug build has a transcription benchmark-status screen and does not claim model accuracy or performance. Do not rely on this build as the only copy of important audio.
+- This remains an engineering build. Legacy plaintext audio is not migrated. Clearing app data or losing the device can make encrypted recordings inaccessible. There is no in-app bundle restore. The transcription implementation and model import path have not yet been validated on a physical device; the debug benchmark status screen does not claim model accuracy or performance. Do not rely on this build as the only copy of important audio.
 - Physical-device endurance, real crash recovery/playback, SAF export and copy verification, biometric/device credential behavior, call/interference behavior, threshold suitability, codec quality, Keystore behavior, passphrase KDF performance, and OEM power behavior remain unverified. Treat the five-minute AAC segment target and storage thresholds as provisional.

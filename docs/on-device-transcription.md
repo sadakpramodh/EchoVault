@@ -1,6 +1,6 @@
 # On-device transcription
 
-Transcription is derived from finalized encrypted recordings. It must never run in the capture service or delay recording. Audio remains on-device; all processing is offline after a model has been downloaded. Transcripts are versioned and re-creatable, not replacements for audio.
+Transcription is derived from finalized encrypted recordings. It must never run in the capture service or delay recording. Audio remains on-device; processing is offline after a model has been imported. Transcripts are versioned and re-creatable, not replacements for audio.
 
 ## Provisional choices
 
@@ -8,16 +8,20 @@ Transcription is derived from finalized encrypted recordings. It must never run 
 - Primary languages: Telugu, Hindi, and English. IndicConformer 600M multilingual is the provisional Telugu/Hindi candidate; multilingual Whisper is the English baseline and language-identification candidate. Hinglish Whisper is optional. These choices are pending device benchmarks.
 - Reserve Indic-Transcribe Flex for a later laptop path; it is not an on-device catalog entry.
 - Encrypt the catalog and transcript store with SQLCipher Android v4.22.0 before storing transcript text. The SQLCipher key is derived from the existing Tink keyset; no database key is written separately. The FTS index and revision history are inside that encrypted database.
-- Use sherpa-onnx Android AAR v2.0.4 for the debug benchmark dependency. The AAR is fetched from the official GitHub release and SHA-256 checked (`1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc`). sherpa-onnx is Apache-2.0; model licenses are independent and must be displayed before download.
+- Use sherpa-onnx Android AAR v2.0.4. The AAR is fetched from the official GitHub release and SHA-256 checked (`1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc`). sherpa-onnx is Apache-2.0; model licenses are independent and must be displayed before import.
 
 The versioned recording catalog is rebuildable from recording sidecars. On the first encrypted-database open, an existing plaintext Room database and its WAL/SHM files are preserved temporarily; only after the catalog has been rebuilt from sidecars are those plaintext files removed. Transcript text is stored only in the SQLCipher database, with revision history and a full-text index in the same encrypted store, and is never written to sidecars.
 
-## Prototype status
+## Implementation status
 
 - The encrypted catalog now stores timestamped transcript spans, idempotent transcription jobs, and per-chunk checkpoints. Pipeline behavior is exercised with synthetic PCM and a fake recognizer; no fake output is used in production.
-- The Transcripts page supports local FTS search, playback through the decrypting data source, waveform seeking, active-span highlighting, manual edits, and restoring a prior revision as a new revision. Queue state is visible, but job creation and background scheduling are not connected yet.
-- Real AAC decoding, VAD, model adapters, and WorkManager constraints remain unimplemented.
+- The Library provides per-recording status, manual segment/session/day and multi-select enqueue, retry, and cancellation. Auto-transcribe supports Off, While charging (default), and Anytime; enabling it offers a backfill of existing recordings.
+- Queue jobs are scheduled with WorkManager and survive process restarts. Automatic jobs require their selected power conditions and a non-low battery; manual jobs bypass the charging requirement but still require a non-low battery. Severe thermal state causes retry with backoff.
+- The worker decrypts finalized AAC, decodes/resamples it through MediaCodec, detects speech ranges, verifies the imported model files, and calls the sherpa-onnx adapter. It is separate from the capture service and observes only finalized catalog rows.
+- The Transcripts page supports local FTS search, playback through the decrypting data source, waveform seeking, active-span highlighting, manual edits, and restoring a prior revision as a new revision. Queue state, retry, and cancellation are exposed.
 - Catalog rebuilds update recording rows without deleting transcript data for unchanged audio. Removed or hash-changed audio invalidates its dependent transcript and queue rows through the database foreign keys.
+- TXT/SRT/JSON transcript export and explicit transcript quality flags are not implemented yet; current export continues to include audio and recording metadata only.
+- Code and local tests do not establish device compatibility, accuracy, real-time factor, memory use, battery drain, or thermal behavior. The capture/transcription concurrency requirement still needs physical-device verification.
 
 ## Manual model import
 

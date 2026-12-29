@@ -424,6 +424,15 @@ internal interface RecordingCatalogDao {
     @Query("SELECT * FROM audio_segments WHERE sessionId = :sessionId ORDER BY segmentIndex")
     fun segments(sessionId: String): List<AudioSegmentEntity>
 
+    @Query(
+        """
+        SELECT * FROM audio_segments
+        WHERE state = 'FINALIZED' AND startWallTimeMillis + durationMillis > :minimumFinalizeTimeMillis
+        ORDER BY startWallTimeMillis, segmentIndex
+        """,
+    )
+    fun finalizedSegmentsAfter(minimumFinalizeTimeMillis: Long): List<AudioSegmentEntity>
+
     @Query("SELECT * FROM audio_segments WHERE sessionId = :sessionId AND segmentIndex = :segmentIndex")
     fun segment(sessionId: String, segmentIndex: Int): AudioSegmentEntity?
 

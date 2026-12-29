@@ -105,6 +105,9 @@ internal class RecordingCatalogRepository(
 
     fun segments(sessionId: String): List<AudioSegmentEntity> = dao.segments(sessionId)
 
+    fun finalizedSegmentsAfter(minimumFinalizeTimeMillis: Long): List<AudioSegmentEntity> =
+        dao.finalizedSegmentsAfter(minimumFinalizeTimeMillis)
+
     fun bookmarks(sessionId: String): List<RecordingBookmarkEntity> = dao.bookmarks(sessionId)
 
     fun transcript(sessionId: String, segmentIndex: Int): TranscriptEntity? =

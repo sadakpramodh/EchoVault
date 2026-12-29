@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -93,8 +94,20 @@ import com.echovault.app.storage.RecordingCatalogRepository
 import com.echovault.app.storage.RecordingGapEntity
 import com.echovault.app.storage.RecordingSessionEntity
 import com.echovault.app.storage.SegmentKey
+import com.echovault.app.storage.SegmentFileState
 import com.echovault.app.Waveform
 import com.echovault.app.WaveformGap
+import com.echovault.app.transcription.InstalledModelRecord
+import com.echovault.app.transcription.ModelImportStager
+import com.echovault.app.transcription.AutoTranscribeMode
+import com.echovault.app.transcription.preferredTranscriptionModel
+import com.echovault.app.transcription.DEFAULT_PIPELINE_PARAMETERS
+import com.echovault.app.transcription.RETRYABLE_JOB_STATES
+import com.echovault.app.transcription.TranscriptionJob
+import com.echovault.app.transcription.TranscriptionJobSpec
+import com.echovault.app.transcription.TranscriptionJobState
+import com.echovault.app.transcription.TranscriptionQueue
+import com.echovault.app.transcription.TranscriptionWorkScheduler
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -113,6 +126,13 @@ private data class LibrarySession(
     val bookmarks: List<RecordingBookmarkEntity>,
 )
 
+private data class LibrarySnapshot(
+    val entries: List<LibrarySession>,
+    val jobs: List<TranscriptionJob>,
+    val models: List<InstalledModelRecord>,
+    val transcriptKeys: Set<SegmentKey>,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
@@ -120,14 +140,21 @@ internal fun LibraryScreen(
     crypto: SessionCrypto,
     isCaptureActive: Boolean,
     onBack: () -> Unit,
+    onOpenModels: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember(context, crypto) {
         RecordingCatalogRepository(context, crypto)
     }
+    val transcriptionQueue = remember(repository) { TranscriptionQueue(repository) }
+    val transcriptionWorkScheduler = remember(context) { TranscriptionWorkScheduler(context) }
+    val modelStager = remember(context) { ModelImportStager(File(context.filesDir, "models")) }
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<LibrarySession>>(emptyList()) }
+    var transcriptionJobs by remember { mutableStateOf<List<TranscriptionJob>>(emptyList()) }
+    var installedModels by remember { mutableStateOf<List<InstalledModelRecord>>(emptyList()) }
+    var transcribedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var selectedSessionId by remember { mutableStateOf<String?>(null) }
     var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
@@ -197,7 +224,7 @@ internal fun LibraryScreen(
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     if (!isCaptureActive) repository.initialize()
-                    repository.sessions().map { session ->
+                    val loadedEntries = repository.sessions().map { session ->
                         LibrarySession(
                             session = session,
                             segments = repository.segments(session.sessionId),
@@ -205,10 +232,21 @@ internal fun LibraryScreen(
                             bookmarks = repository.bookmarks(session.sessionId),
                         )
                     }
+                    LibrarySnapshot(
+                        entries = loadedEntries,
+                        jobs = transcriptionQueue.all(),
+                        models = modelStager.installedModels(),
+                        transcriptKeys = repository.transcripts().map {
+                            SegmentKey(it.sessionId, it.segmentIndex)
+                        }.toSet(),
+                    )
                 }
-                entries = loaded
-                if (selectedSessionId !in loaded.map { it.session.sessionId }) {
-                    selectedSessionId = loaded.firstOrNull()?.session?.sessionId
+                entries = loaded.entries
+                transcriptionJobs = loaded.jobs
+                installedModels = loaded.models
+                transcribedSegments = loaded.transcriptKeys
+                if (selectedSessionId !in loaded.entries.map { it.session.sessionId }) {
+                    selectedSessionId = loaded.entries.firstOrNull()?.session?.sessionId
                 }
                 error = null
             } catch (exception: CancellationException) {
@@ -222,6 +260,20 @@ internal fun LibraryScreen(
 
     LaunchedEffect(repository) {
         refresh()
+    }
+
+    LaunchedEffect(transcriptionQueue) {
+        while (true) {
+            delay(3_000)
+            try {
+                transcriptionJobs = withContext(Dispatchers.IO) { transcriptionQueue.all() }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e("EchoVaultLibrary", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
+                error = "Transcription status could not be refreshed."
+            }
+        }
     }
 
     LaunchedEffect(selectedSessionId, entries, repository) {
@@ -383,6 +435,93 @@ internal fun LibraryScreen(
         folderPicker.launch(null)
     }
 
+    fun requestTranscription(keys: List<SegmentKey>) {
+        val model = installedModels.preferredTranscriptionModel()
+        if (model == null) {
+            error = "Import a speech model first to enable transcription."
+            onOpenModels()
+            return
+        }
+        val segmentsByKey = entries.flatMap { entry ->
+            entry.segments.map { segment ->
+                SegmentKey(entry.session.sessionId, segment.segmentIndex) to segment
+            }
+        }.toMap()
+        val selectedAudio = keys.distinct().mapNotNull { key ->
+        segmentsByKey[key]?.takeIf { it.state != SegmentFileState.CORRUPT }
+                ?.let { key to it }
+        }
+        if (selectedAudio.isEmpty()) {
+            error = "No finalized recordings are available to transcribe."
+            return
+        }
+        scope.launch {
+            try {
+                val activeCount = withContext(Dispatchers.IO) {
+                    var count = 0
+                    selectedAudio.forEach { (key, segment) ->
+                        val job = transcriptionQueue.enqueue(
+                            TranscriptionJobSpec(
+                                sessionId = key.sessionId,
+                                segmentIndex = segment.segmentIndex,
+                                segmentSha256 = segment.sha256,
+                                modelId = model.modelId,
+                                modelRevision = model.modelRevision,
+                                pipelineParameters = DEFAULT_PIPELINE_PARAMETERS,
+                            ),
+                            System.currentTimeMillis(),
+                        )
+                        var scheduledJob = job
+                        if (job.state in RETRYABLE_JOB_STATES) {
+                            transcriptionQueue.retry(job.spec.jobId, System.currentTimeMillis())
+                            scheduledJob = transcriptionQueue.get(job.spec.jobId) ?: job
+                        }
+                        if (scheduledJob.state == TranscriptionJobState.QUEUED) {
+                            transcriptionWorkScheduler.schedule(
+                                scheduledJob.spec.jobId,
+                                AutoTranscribeMode.ANYTIME,
+                                userInitiated = true,
+                            )
+                            count += 1
+                        } else if (scheduledJob.state == TranscriptionJobState.RUNNING) {
+                            count += 1
+                        }
+                    }
+                    count
+                }
+                error = if (activeCount == 0) {
+                    "The selected recordings already have completed transcriptions."
+                } else {
+                    "Queued or already processing $activeCount recording(s) for on-device transcription."
+                }
+                refresh()
+            } catch (exception: Exception) {
+                error = exception.message ?: "Transcription jobs could not be queued."
+            }
+        }
+
+    }
+
+    fun cancelTranscription(jobId: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    transcriptionQueue.cancel(jobId, System.currentTimeMillis())
+                    transcriptionWorkScheduler.cancel(jobId)
+                }
+                refresh()
+            } catch (exception: Exception) {
+                error = exception.message ?: "Transcription could not be cancelled."
+            }
+        }
+    }
+
+    val latestJobsBySegment = remember(transcriptionJobs) {
+        transcriptionJobs.groupBy {
+            SegmentKey(it.spec.sessionId, it.spec.segmentIndex)
+        }.mapValues { (_, jobs) -> jobs.maxBy(TranscriptionJob::updatedAtMillis) }
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -485,6 +624,32 @@ internal fun LibraryScreen(
                     )
                 }
             }
+            if (installedModels.isEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "Import a speech model first to enable transcription.",
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        OutlinedButton(
+                            onClick = onOpenModels,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Subtitles, contentDescription = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text("Open Models")
+                        }
+                    }
+                }
+            }
 
             if (selected != null) {
                 Card(
@@ -562,6 +727,31 @@ internal fun LibraryScreen(
                             Icon(Icons.Outlined.Delete, contentDescription = null)
                             Spacer(Modifier.size(8.dp))
                             Text("Delete selected (${selectedSegments.size})")
+                        }
+                        FilledTonalButton(
+                            enabled = selected.segments.any { it.state != SegmentFileState.CORRUPT },
+                            onClick = {
+                                requestTranscription(
+                                    selected.segments.map {
+                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                    },
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Subtitles, contentDescription = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text("Transcribe session")
+                        }
+                        if (selectedSegments.isNotEmpty()) {
+                            FilledTonalButton(
+                                onClick = { requestTranscription(selectedSegments.toList()) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.Subtitles, contentDescription = null)
+                                Spacer(Modifier.size(8.dp))
+                                Text("Transcribe selected (${selectedSegments.size})")
+                            }
                         }
                         TextButton(
                             enabled = selected.segments.isNotEmpty(),
@@ -738,6 +928,47 @@ internal fun LibraryScreen(
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
+                                                        val segmentJob = latestJobsBySegment[segmentKey]
+                                                        val status = when (segmentJob?.state) {
+                                                            TranscriptionJobState.QUEUED -> "Queued"
+                                                            TranscriptionJobState.RUNNING -> "Running"
+                                                            TranscriptionJobState.COMPLETED -> "Done"
+                                                            TranscriptionJobState.FAILED -> "Failed"
+                                                            TranscriptionJobState.CANCELLED ->
+                                                                if (segmentKey in transcribedSegments) "Done"
+                                                                else "Not transcribed"
+                                                            null -> if (segmentKey in transcribedSegments) {
+                                                                "Done"
+                                                            } else {
+                                                                "Not transcribed"
+                                                            }
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Text(
+                                                                "Transcription · $status",
+                                                                modifier = Modifier.weight(1f),
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                            if (segmentJob?.state == TranscriptionJobState.FAILED) {
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        requestTranscription(listOf(segmentKey))
+                                                                    },
+                                                                ) { Text("Retry") }
+                                                            } else if (segmentJob?.state == TranscriptionJobState.QUEUED ||
+                                                                segmentJob?.state == TranscriptionJobState.RUNNING
+                                                            ) {
+                                                                TextButton(
+                                                                    onClick = {
+                                                                        cancelTranscription(segmentJob.spec.jobId)
+                                                                    },
+                                                                ) { Text("Cancel") }
+                                                            }
+                                                        }
                                                         val preview = waveformPeaks[segmentKey]
                                                         Waveform(
                                                             amplitudes = preview?.map { it.toInt() and 0xff }.orEmpty(),
@@ -853,21 +1084,37 @@ internal fun LibraryScreen(
                     }
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(day, style = MaterialTheme.typography.titleMedium)
-                                Row {
+                                Text(
+                                    day,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     TextButton(
                                         enabled = dayKeys.isNotEmpty(),
                                         onClick = { requestExport(dayKeys) },
-                                    ) { Text("Export day") }
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Export") }
                                     TextButton(
                                         enabled = dayKeys.isNotEmpty(),
                                         onClick = { pendingDelete = dayKeys },
-                                    ) { Text("Delete day") }
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Delete") }
+                                    TextButton(
+                                        enabled = dayKeys.any { key ->
+                                            entries.firstOrNull { it.session.sessionId == key.sessionId }
+                                                ?.segments?.firstOrNull { it.segmentIndex == key.segmentIndex }
+                                                ?.state != SegmentFileState.CORRUPT
+                                        },
+                                        onClick = { requestTranscription(dayKeys) },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Transcribe") }
                                 }
                             }
                             daySessions.forEach { entry ->

@@ -113,7 +113,8 @@ dependencies {
     implementation(libs.media3.common)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.biometric)
-    debugImplementation(files(sherpaOnnxAarFile))
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(files(sherpaOnnxAarFile))
     ksp(libs.androidx.room.compiler)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
@@ -124,5 +125,7 @@ dependencies {
 }
 
 tasks.configureEach {
-    if (name.contains("Debug")) dependsOn(downloadSherpaOnnxAar)
+    if (name.contains("Debug") || name.contains("Release")) {
+        dependsOn(downloadSherpaOnnxAar)
+    }
 }

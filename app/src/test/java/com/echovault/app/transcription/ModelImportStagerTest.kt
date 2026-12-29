@@ -76,6 +76,22 @@ class ModelImportStagerTest {
     }
 
     @Test
+    fun inventoryCanBeReadWithoutAnAdapterButImportIsRejected() {
+        val withoutAdapter = ModelImportStager(modelsDirectory)
+        assertTrue(withoutAdapter.installedModels().isEmpty())
+
+        assertThrows(IOException::class.java) {
+            withoutAdapter.importModel(
+                model(),
+                incomingFiles(),
+                licenseAccepted = true,
+                availableStorageBytes = AVAILABLE_STORAGE_BYTES,
+            )
+        }
+        assertTrue(withoutAdapter.installedModels().isEmpty())
+    }
+
+    @Test
     fun importRejectsMissingFilesAndDoesNotOpenSelectedStreams() {
         var streamOpened = false
         val files = incomingFiles().dropLast(1).map { file ->
@@ -135,6 +151,20 @@ class ModelImportStagerTest {
 
         assertThrows(IOException::class.java) { guardedStager.deleteInstalled(record) }
         assertTrue(guardedStager.installedModels().isNotEmpty())
+    }
+
+    @Test
+    fun installedFilesAreRehashedBeforeRuntimeUse() {
+        val stager = ModelImportStager(modelsDirectory, ModelImportValidator { _, _ -> })
+        val record = stager.importModel(model(), incomingFiles(), true, AVAILABLE_STORAGE_BYTES)
+        val verified = stager.verifiedInstalledFiles(record)
+
+        assertEquals(2, verified.size)
+        verified.getValue("te/model.int8.onnx").writeText("tampered")
+
+        assertThrows(IOException::class.java) {
+            stager.verifiedInstalledFiles(record)
+        }
     }
 
     private fun model() = ModelCatalogEntry(

@@ -36,6 +36,7 @@ import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.library.LibraryScreen
+import com.echovault.app.transcription.ModelManagementScreen
 import com.echovault.app.transcription.TranscriptionScreen
 import kotlinx.coroutines.launch
 
@@ -106,7 +107,11 @@ internal fun EchoVaultNavigation(
                 onKeyAction = onKeyAction,
                 onOpenDiagnostics = { navController.navigate(DIAGNOSTICS_ROUTE) },
                 onLibraryBlocked = onLibraryBlocked,
+                onOpenModels = { navController.navigate(MODELS_ROUTE) },
             )
+        }
+        composable(MODELS_ROUTE) {
+            ModelManagementScreen(onBack = { navController.popBackStack() })
         }
         composable(DIAGNOSTICS_ROUTE) {
             DiagnosticsScreen(
@@ -173,6 +178,7 @@ private fun MainShell(
     onKeyAction: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onLibraryBlocked: () -> Unit,
+    onOpenModels: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { TOP_LEVEL_PAGES })
     val scope = rememberCoroutineScope()
@@ -256,6 +262,7 @@ private fun MainShell(
                         crypto = crypto,
                         isCaptureActive = snapshot.state == com.echovault.app.capture.CaptureState.RECORDING,
                         onBack = { moveToPage(RECORD_PAGE) },
+                        onOpenModels = onOpenModels,
                     )
                 } else {
                     LockedLibraryPrompt()
@@ -265,6 +272,7 @@ private fun MainShell(
                         crypto = crypto,
                         isCaptureActive = snapshot.state in ACTIVE_CAPTURE_STATES,
                         onBack = { moveToPage(RECORD_PAGE) },
+                        onOpenModels = onOpenModels,
                     )
                 } else {
                     LockedLibraryPrompt()
@@ -291,6 +299,7 @@ private const val HOME_ROUTE = "home"
 private const val DIAGNOSTICS_ROUTE = "diagnostics"
 private const val BATTERY_ROUTE = "battery"
 private const val PIN_ROUTE = "pin"
+private const val MODELS_ROUTE = "models"
 private const val TRANSCRIPTION_BENCHMARK_ROUTE = "transcription-benchmark"
 private const val TOP_LEVEL_PAGES = 3
 private const val RECORD_PAGE = 0

@@ -17,14 +17,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,10 +94,14 @@ internal fun TranscriptionScreen(
     crypto: SessionCrypto,
     isCaptureActive: Boolean,
     onBack: () -> Unit,
+    onOpenModels: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember(context, crypto) { RecordingCatalogRepository(context, crypto) }
     val queue = remember(repository) { TranscriptionQueue(repository) }
+    val workScheduler = remember(context) { TranscriptionWorkScheduler(context) }
+    val modelStager = remember(context) { ModelImportStager(File(context.filesDir, "models")) }
+    val transcriptionPreferences = remember(context) { TranscriptionPreferences(context) }
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -105,6 +113,11 @@ internal fun TranscriptionScreen(
     var editedText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var catalogInitialized by remember { mutableStateOf(false) }
+    var installedModels by remember { mutableStateOf<List<InstalledModelRecord>>(emptyList()) }
+    var autoTranscribeMode by remember {
+        mutableStateOf(transcriptionPreferences.autoTranscribeMode())
+    }
+    var offerBackfill by remember { mutableStateOf(false) }
     var refreshVersion by remember { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackPositionMillis by remember { mutableStateOf(0L) }
@@ -148,6 +161,98 @@ internal fun TranscriptionScreen(
         } catch (exception: Exception) {
             Log.e("EchoVaultTranscripts", "Catalog load failed: ${exception.javaClass.simpleName}")
             error = "Transcripts could not be loaded. Your recordings were not changed."
+        }
+    }
+
+    LaunchedEffect(queue) {
+        while (true) {
+            delay(3_000)
+            try {
+                jobs = withContext(Dispatchers.IO) { queue.all() }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e("EchoVaultTranscripts", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
+                error = "Transcription status could not be refreshed."
+            }
+        }
+    }
+
+    LaunchedEffect(modelStager, refreshVersion) {
+        try {
+            installedModels = withContext(Dispatchers.IO) { modelStager.installedModels() }
+        } catch (exception: Exception) {
+            Log.e("EchoVaultTranscripts", "Installed model load failed: ${exception.javaClass.simpleName}")
+            error = "Installed models could not be loaded."
+        }
+    }
+
+    fun requestBackfill() {
+        val model = installedModels.preferredTranscriptionModel()
+        if (model == null) {
+            error = "Import a speech model first to enable transcription."
+            onOpenModels()
+            return
+        }
+        scope.launch {
+            try {
+                val activeCount = withContext(Dispatchers.IO) {
+                    val segments = repository.sessions().flatMap { session ->
+                        repository.segments(session.sessionId)
+                    }.filter { it.state != SegmentFileState.CORRUPT }
+                    var count = 0
+                    segments.forEach { segment ->
+                        val job = queue.enqueue(
+                            TranscriptionJobSpec(
+                                sessionId = segment.sessionId,
+                                segmentIndex = segment.segmentIndex,
+                                segmentSha256 = segment.sha256,
+                                modelId = model.modelId,
+                                modelRevision = model.modelRevision,
+                                pipelineParameters = DEFAULT_PIPELINE_PARAMETERS,
+                            ),
+                            System.currentTimeMillis(),
+                        )
+                        var scheduledJob = job
+                        if (job.state in RETRYABLE_JOB_STATES) {
+                            queue.retry(job.spec.jobId, System.currentTimeMillis())
+                            scheduledJob = queue.get(job.spec.jobId) ?: job
+                        }
+                        if (scheduledJob.state == TranscriptionJobState.QUEUED) {
+                            workScheduler.schedule(
+                                scheduledJob.spec.jobId,
+                                AutoTranscribeMode.ANYTIME,
+                                userInitiated = true,
+                            )
+                            count += 1
+                        } else if (scheduledJob.state == TranscriptionJobState.RUNNING) {
+                            count += 1
+                        }
+                    }
+                    count
+                }
+                error = if (activeCount == 0) {
+                    "No existing recordings need transcription."
+                } else {
+                    "Queued or already processing $activeCount existing recording(s)."
+                }
+                refreshVersion += 1
+            } catch (exception: Exception) {
+                error = exception.message ?: "Existing recordings could not be queued."
+            }
+        }
+    }
+
+    fun updateAutoTranscribeMode(mode: AutoTranscribeMode) {
+        val previousMode = autoTranscribeMode
+        try {
+            transcriptionPreferences.setAutoTranscribeMode(mode)
+            autoTranscribeMode = mode
+            if (previousMode == AutoTranscribeMode.OFF && mode != AutoTranscribeMode.OFF) {
+                offerBackfill = true
+            }
+        } catch (exception: Exception) {
+            error = exception.message ?: "Auto-transcription setting could not be saved."
         }
     }
 
@@ -271,10 +376,88 @@ internal fun TranscriptionScreen(
                 ) {
                     Icon(Icons.Outlined.Security, contentDescription = null)
                     Text(
-                        "Manual model import is being built. This screen does not run transcription yet; recordings remain local.",
+                        "Speech models run on-device. Imported model files are stored privately and checked against recorded SHA-256 hashes before use.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+            }
+            OutlinedButton(
+                onClick = onOpenModels,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Inventory2, contentDescription = null)
+                Text("Manage speech models", modifier = Modifier.padding(start = 8.dp))
+            }
+
+            SectionTitle("AI settings")
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Auto-transcribe new recordings",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = autoTranscribeMode == AutoTranscribeMode.OFF,
+                            onClick = { updateAutoTranscribeMode(AutoTranscribeMode.OFF) },
+                            label = { Text("Off") },
+                        )
+                        FilterChip(
+                            selected = autoTranscribeMode == AutoTranscribeMode.WHILE_CHARGING,
+                            onClick = {
+                                updateAutoTranscribeMode(AutoTranscribeMode.WHILE_CHARGING)
+                            },
+                            label = { Text("While charging") },
+                        )
+                        FilterChip(
+                            selected = autoTranscribeMode == AutoTranscribeMode.ANYTIME,
+                            onClick = { updateAutoTranscribeMode(AutoTranscribeMode.ANYTIME) },
+                            label = { Text("Anytime") },
+                        )
+                    }
+                    Text(
+                        "While charging is the default. Transcription is local and never runs in the recording path.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (installedModels.isEmpty()) {
+                        Text(
+                            "Import a speech model first to enable transcription.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = onOpenModels) { Text("Open Models") }
+                    }
+                }
+            }
+            if (offerBackfill) {
+                AlertDialog(
+                    onDismissRequest = { offerBackfill = false },
+                    title = { Text("Backfill existing recordings?") },
+                    text = {
+                        Text(
+                            "Queue finalized recordings already in your library using the selected on-device model.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                offerBackfill = false
+                                requestBackfill()
+                            },
+                        ) { Text("Backfill") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { offerBackfill = false }) { Text("Not now") }
+                    },
+                )
             }
 
             OutlinedTextField(
@@ -329,12 +512,52 @@ internal fun TranscriptionScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (job.state == TranscriptionJobState.FAILED) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    if (queue.retry(job.spec.jobId, System.currentTimeMillis())) {
+                                                        workScheduler.schedule(
+                                                            job.spec.jobId,
+                                                            AutoTranscribeMode.ANYTIME,
+                                                            userInitiated = true,
+                                                        )
+                                                    }
+                                                }
+                                                refreshVersion += 1
+                                            } catch (exception: Exception) {
+                                                error = exception.message ?: "Transcription retry failed."
+                                            }
+                                        }
+                                    },
+                                ) { Text("Retry") }
+                            } else if (job.state == TranscriptionJobState.QUEUED ||
+                                job.state == TranscriptionJobState.RUNNING
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    queue.cancel(job.spec.jobId, System.currentTimeMillis())
+                                                    workScheduler.cancel(job.spec.jobId)
+                                                }
+                                                refreshVersion += 1
+                                            } catch (exception: Exception) {
+                                                error = exception.message ?: "Transcription could not be cancelled."
+                                            }
+                                        }
+                                    },
+                                ) { Text("Cancel") }
+                            }
                         }
                     }
                 }
             }
             Text(
-                "Queued work is persisted, but scheduling and model execution are not connected yet.",
+                "Transcription runs on-device and remains isolated from recording. Automatic jobs wait for their configured power condition.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -350,7 +573,7 @@ internal fun TranscriptionScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "Model catalog and file validation are in place, but file picking and adapter test-loading are not wired into the app yet.",
+                        "Imported speech models stay in app-private storage. Model files are trusted as supplied by you; EchoVault records their file hashes and checks them before use.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

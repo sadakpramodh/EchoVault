@@ -44,13 +44,17 @@ internal data class InstalledModelFile(
     val sha256: String,
 )
 
+internal fun List<InstalledModelRecord>.preferredTranscriptionModel(): InstalledModelRecord? =
+    firstOrNull { it.modelId == "whisper-base-multilingual" }
+        ?: maxByOrNull(InstalledModelRecord::importedAtMillis)
+
 internal fun interface ModelUseGuard {
     fun isInUse(modelId: String, revision: String): Boolean
 }
 
 internal class ModelImportStager(
     private val modelsDirectory: File,
-    private val validator: ModelImportValidator,
+    private val validator: ModelImportValidator? = null,
     private val useGuard: ModelUseGuard = ModelUseGuard { _, _ -> false },
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
@@ -63,6 +67,8 @@ internal class ModelImportStager(
         availableStorageBytes: Long,
     ): InstalledModelRecord {
         ModelCatalog.validate(model)
+        val modelValidator = validator
+            ?: throw IOException("A compatible speech-model adapter is not available.")
         if (!licenseAccepted) throw IOException("Accept the model licence before importing files.")
         if (availableStorageBytes < 0) throw IllegalArgumentException("Available storage is invalid.")
         validateSelectedLayout(model, incomingFiles)
@@ -124,7 +130,7 @@ internal class ModelImportStager(
                 )
             }.sortedBy(InstalledModelFile::path)
 
-            validator.validate(model, filesByPath)
+            modelValidator.validate(model, filesByPath)
             val fingerprint = modelFingerprint(model.id, importedFiles)
             val record = InstalledModelRecord(
                 modelId = model.id,
@@ -187,6 +193,32 @@ internal class ModelImportStager(
             compareBy(InstalledModelRecord::modelId)
                 .thenByDescending(InstalledModelRecord::importedAtMillis),
         )
+    }
+
+    fun verifiedInstalledFiles(record: InstalledModelRecord): Map<String, File> {
+        val directory = installedDirectory(record.modelId, record.modelRevision)
+        if (readRecord(File(directory, RECORD_FILE_NAME)) != record) {
+            throw IOException("Installed model metadata changed; refresh before transcription.")
+        }
+        if (record.files.isEmpty() ||
+            record.files.map(InstalledModelFile::path).distinct().size != record.files.size
+        ) {
+            throw IOException("Installed model file metadata is invalid.")
+        }
+        return record.files.associate { expected ->
+            try {
+                ModelCatalog.validateRepositoryPath(expected.path)
+            } catch (exception: IllegalArgumentException) {
+                throw IOException("Installed model file path is invalid.", exception)
+            }
+            val file = fileUnder(directory, expected.path)
+            if (!file.isFile || file.length() != expected.sizeBytes ||
+                sha256(file) != expected.sha256
+            ) {
+                throw IOException("An installed model file failed integrity verification.")
+            }
+            expected.path to file
+        }
     }
 
     fun deleteInstalled(record: InstalledModelRecord) {
@@ -301,6 +333,19 @@ internal class ModelImportStager(
         } catch (exception: Exception) {
             throw IOException("Atomic model import is unavailable.", exception)
         }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().toLowerHex()
     }
 
     private fun List<Long>.sumOrNull(): Long? {
