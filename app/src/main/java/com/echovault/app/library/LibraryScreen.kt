@@ -1,6 +1,7 @@
 package com.echovault.app.library
 
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -98,6 +99,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -207,8 +209,11 @@ internal fun LibraryScreen(
                     selectedSessionId = loaded.firstOrNull()?.session?.sessionId
                 }
                 error = null
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
-                error = exception.message ?: "The recording library could not be loaded."
+                Log.e("EchoVaultLibrary", "Catalog load failed: ${exception.javaClass.simpleName}")
+                error = "The recording library could not be loaded. Your recordings were not changed."
             }
         }
     }

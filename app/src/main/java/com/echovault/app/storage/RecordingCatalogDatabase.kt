@@ -235,6 +235,27 @@ internal data class TranscriptionCheckpointEntity(
     val completedAtMillis: Long,
 )
 
+@Entity(tableName = "catalog_migrations")
+internal data class CatalogMigrationEntity(
+    @PrimaryKey val migrationId: String,
+    val completedAtMillis: Long,
+)
+
+@Entity(
+    tableName = "metadata_recovery_notes",
+    indices = [Index("sessionId")],
+)
+internal data class MetadataRecoveryNoteEntity(
+    @PrimaryKey val noteId: String,
+    val sessionId: String,
+    val fileName: String,
+    val quarantineRelativePath: String,
+    val byteCount: Long,
+    val sha256: String,
+    val reasonCode: String,
+    val createdAtMillis: Long,
+)
+
 @Fts4(contentEntity = TranscriptEntity::class)
 @Entity(tableName = "transcript_fts")
 internal data class TranscriptFtsEntity(
@@ -371,6 +392,18 @@ internal interface RecordingCatalogDao {
     @Query("DELETE FROM transcripts WHERE sessionId = :sessionId AND segmentIndex = :segmentIndex")
     fun deleteTranscript(sessionId: String, segmentIndex: Int)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migrationId = :migrationId)")
+    fun isCatalogMigrationComplete(migrationId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertCatalogMigration(migration: CatalogMigrationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertMetadataRecoveryNote(note: MetadataRecoveryNoteEntity)
+
+    @Query("SELECT * FROM metadata_recovery_notes WHERE sessionId = :sessionId ORDER BY createdAtMillis")
+    fun metadataRecoveryNotes(sessionId: String): List<MetadataRecoveryNoteEntity>
+
     @Query("SELECT COUNT(*) FROM recording_sessions")
     fun sessionCount(): Int
 
@@ -457,9 +490,11 @@ internal class RecordingCatalogConverters {
         TranscriptSegmentEntity::class,
         TranscriptionJobEntity::class,
         TranscriptionCheckpointEntity::class,
+        CatalogMigrationEntity::class,
+        MetadataRecoveryNoteEntity::class,
         TranscriptFtsEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(RecordingCatalogConverters::class)
@@ -508,7 +543,13 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                     DATABASE_NAME,
                 )
                     .openHelperFactory(SupportOpenHelperFactory(password))
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
             } catch (failure: Exception) {
@@ -739,6 +780,39 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_transcription_checkpoints_jobId` " +
                         "ON `transcription_checkpoints` (`jobId`)",
+                )
+            }
+        }
+
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `catalog_migrations` (
+                        `migrationId` TEXT NOT NULL,
+                        `completedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`migrationId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `metadata_recovery_notes` (
+                        `noteId` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `quarantineRelativePath` TEXT NOT NULL,
+                        `byteCount` INTEGER NOT NULL,
+                        `sha256` TEXT NOT NULL,
+                        `reasonCode` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`noteId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_metadata_recovery_notes_sessionId` " +
+                        "ON `metadata_recovery_notes` (`sessionId`)",
                 )
             }
         }

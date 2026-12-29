@@ -1,6 +1,7 @@
 package com.echovault.app.transcription
 
 import android.net.Uri
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -69,6 +70,7 @@ import java.io.File
 import java.util.Date
 import java.text.DateFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,14 +110,14 @@ internal fun TranscriptionScreen(
     var playbackPositionMillis by remember { mutableStateOf(0L) }
 
     LaunchedEffect(repository, isCaptureActive, query, refreshVersion) {
-        if (isCaptureActive) {
-            catalogInitialized = false
-        } else if (!catalogInitialized) {
-            withContext(Dispatchers.IO) { repository.initialize() }
-            catalogInitialized = true
-        }
-        delay(180)
         try {
+            if (isCaptureActive) {
+                catalogInitialized = false
+            } else if (!catalogInitialized) {
+                withContext(Dispatchers.IO) { repository.initialize() }
+                catalogInitialized = true
+            }
+            delay(180)
             val searchQuery = toFtsQuery(query)
             val loaded = withContext(Dispatchers.IO) {
                 val sessions = repository.sessions().associateBy(RecordingSessionEntity::sessionId)
@@ -141,8 +143,11 @@ internal fun TranscriptionScreen(
             entries = loaded.first
             jobs = loaded.second
             error = null
+        } catch (exception: CancellationException) {
+            throw exception
         } catch (exception: Exception) {
-            error = exception.message ?: "Transcripts could not be loaded."
+            Log.e("EchoVaultTranscripts", "Catalog load failed: ${exception.javaClass.simpleName}")
+            error = "Transcripts could not be loaded. Your recordings were not changed."
         }
     }
 

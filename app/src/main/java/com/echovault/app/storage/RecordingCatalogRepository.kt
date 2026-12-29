@@ -1,6 +1,7 @@
 package com.echovault.app.storage
 
 import android.content.Context
+import android.util.Log
 import com.echovault.app.crypto.RecordingAssociatedData
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.transcription.TranscriptionJob
@@ -9,8 +10,11 @@ import com.echovault.app.transcription.TranscriptionJobState
 import com.echovault.app.transcription.TranscriptionJobStore
 import com.echovault.app.transcription.TranscriptSpan
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -51,6 +55,12 @@ internal class RecordingCatalogRepository(
     }
 
     fun persistGap(gap: RecordingGapEntity) {
+        synchronized(GAP_WRITE_MUTEX) {
+            persistGapLocked(gap)
+        }
+    }
+
+    private fun persistGapLocked(gap: RecordingGapEntity) {
         if (!SAFE_SESSION_ID.matches(gap.sessionId)) {
             throw IOException("Invalid recording session identifier for gap metadata.")
         }
@@ -60,14 +70,18 @@ internal class RecordingCatalogRepository(
         ) {
             throw IOException("Recording session directory is unavailable for gap metadata.")
         }
+        recoverGapSidecarParts(sessionDirectory, gap.sessionId)
         val encryptedSidecar = File(sessionDirectory, "$GAPS_SIDECAR_NAME.ev")
         val plainSidecar = File(sessionDirectory, GAPS_SIDECAR_NAME)
         val sidecarFile = encryptedSidecar.takeIf(File::isFile) ?: plainSidecar
         val current = if (sidecarFile.isFile) {
-            decodeGaps(sidecarFile, gap.sessionId).also { sidecar ->
-                if (sidecar.schemaVersion != GAP_SIDECAR_SCHEMA_VERSION || sidecar.sessionId != gap.sessionId) {
-                    throw IOException("Gap sidecar does not match the recording session.")
+            try {
+                decodeGaps(sidecarFile, gap.sessionId)
+            } catch (exception: IOException) {
+                if (sidecarFile == encryptedSidecar) {
+                    preserveMetadataFile(gap.sessionId, sidecarFile, "UNDECRYPTABLE_METADATA")
                 }
+                throw IOException("Gap metadata is unreadable; the original was preserved.", exception)
             }
         } else {
             RecordingGapsSidecar(sessionId = gap.sessionId, gaps = emptyList())
@@ -80,6 +94,7 @@ internal class RecordingCatalogRepository(
             GAPS_SIDECAR_NAME,
             RecordingMetadataCodec.encode(updated),
             gap.sessionId,
+            useUniqueTemporaryFile = true,
         )
         dao.upsertGap(gap)
     }
@@ -105,6 +120,9 @@ internal class RecordingCatalogRepository(
 
     fun searchTranscripts(query: String): List<TranscriptEntity> =
         if (query.isBlank()) emptyList() else dao.searchTranscripts(query)
+
+    fun metadataRecoveryNotes(sessionId: String): List<MetadataRecoveryNoteEntity> =
+        dao.metadataRecoveryNotes(sessionId)
 
     fun saveTranscript(
         sessionId: String,
@@ -460,30 +478,47 @@ internal class RecordingCatalogRepository(
     }
 
     fun initialize() {
-        rebuildFromSidecars()
-        migrateLegacyMetadata()
-        dao.unfinishedSessions().forEach { entity ->
-            val sessionDirectory = File(sessionsDirectory, entity.sessionId)
-            val sidecarFile = File(sessionDirectory, metadataFileName(SESSION_SIDECAR_NAME))
-            val sidecar = if (sidecarFile.isFile) {
-                decodeSession(sidecarFile, entity.sessionId)
-            } else {
-                SessionSidecar(
-                    sessionId = entity.sessionId,
-                    startedWallTimeMillis = entity.startedWallTimeMillis,
-                    startedElapsedRealtimeNanos = entity.startedElapsedRealtimeNanos,
-                    timeZoneId = entity.timeZoneId,
-                    state = entity.state,
-                    endedWallTimeMillis = entity.endedWallTimeMillis,
+        synchronized(INITIALIZATION_MUTEX) {
+            synchronized(GAP_WRITE_MUTEX) {
+                recoverGapSidecarParts()
+            }
+            val snapshot = rebuildFromSidecars()
+            if (crypto != null && !dao.isCatalogMigrationComplete(LEGACY_METADATA_MIGRATION_ID)) {
+                migrateLegacyMetadata(snapshot)
+                dao.insertCatalogMigration(
+                    CatalogMigrationEntity(
+                        migrationId = LEGACY_METADATA_MIGRATION_ID,
+                        completedAtMillis = System.currentTimeMillis().coerceAtLeast(0),
+                    ),
                 )
             }
-            persistSession(sidecar.copy(state = PersistedSessionState.RECOVERY_NEEDED))
+            dao.unfinishedSessions().forEach { entity ->
+                val sessionDirectory = File(sessionsDirectory, entity.sessionId)
+                val sidecarFile = File(sessionDirectory, metadataFileName(SESSION_SIDECAR_NAME))
+                val sidecar = if (sidecarFile.isFile) {
+                    decodeSession(sidecarFile, entity.sessionId)
+                } else {
+                    SessionSidecar(
+                        sessionId = entity.sessionId,
+                        startedWallTimeMillis = entity.startedWallTimeMillis,
+                        startedElapsedRealtimeNanos = entity.startedElapsedRealtimeNanos,
+                        timeZoneId = entity.timeZoneId,
+                        state = entity.state,
+                        endedWallTimeMillis = entity.endedWallTimeMillis,
+                    )
+                }
+                persistSession(sidecar.copy(state = PersistedSessionState.RECOVERY_NEEDED))
+            }
+            RecordingCatalogDatabase.completeLegacyMigration()
         }
-        RecordingCatalogDatabase.completeLegacyMigration()
     }
 
     fun rebuildFromSidecars(): CatalogSnapshot {
-        val snapshot = CatalogRebuilder(sessionsDirectory, crypto).rebuild()
+        val snapshot = CatalogRebuilder(
+            sessionsDirectory,
+            crypto,
+            ::preserveUndecryptableMetadata,
+        ).rebuild()
         val desiredSegments = snapshot.segments.associateBy {
             SegmentKey(it.sessionId, it.segmentIndex)
         }
@@ -614,17 +649,24 @@ internal class RecordingCatalogRepository(
         baseName: String,
         bytes: ByteArray,
         sessionId: String,
+        useUniqueTemporaryFile: Boolean = false,
     ) {
         val file = File(directory, metadataFileName(baseName))
+        val temporaryFile = if (useUniqueTemporaryFile) {
+            File(directory, "${file.name}.${System.currentTimeMillis()}-${UUID.randomUUID()}.part")
+        } else {
+            null
+        }
         val sessionCrypto = crypto
         if (sessionCrypto == null) {
-            DurableFileOperations.writeAtomically(file, bytes)
+            DurableFileOperations.writeAtomically(file, bytes, temporaryFile)
         } else {
             DurableFileOperations.writeEncryptedAtomically(
                 file,
                 bytes,
                 sessionCrypto,
                 RecordingAssociatedData.metadata(sessionId, file.name),
+                temporaryFile,
             )
             val legacyFile = File(directory, baseName)
             if (legacyFile.isFile && !legacyFile.delete()) {
@@ -653,19 +695,223 @@ internal class RecordingCatalogRepository(
     }
 
     private fun decodeGaps(file: File, sessionId: String): RecordingGapsSidecar {
-        val sessionCrypto = crypto
         val bytes = if (file.name.endsWith(ENCRYPTED_METADATA_SUFFIX)) {
-            sessionCrypto?.let {
-                DurableFileOperations.readEncrypted(
-                    file,
-                    it,
-                    RecordingAssociatedData.metadata(sessionId, file.name),
-                )
-            } ?: throw IOException("Unlock the recovery key to read encrypted gap metadata.")
+            readEncryptedMetadata(file, sessionId, listOf(file.name))
         } else {
             file.readBytes()
         }
-        return RecordingMetadataCodec.decodeGaps(bytes)
+        return decodeGapSidecar(bytes, sessionId)
+    }
+
+    private fun decodeGapSidecar(bytes: ByteArray, sessionId: String): RecordingGapsSidecar {
+        val sidecar = try {
+            RecordingMetadataCodec.decodeGaps(bytes)
+        } catch (exception: SerializationException) {
+            throw IOException("Gap metadata is invalid.", exception)
+        }
+        if (sidecar.schemaVersion != GAP_SIDECAR_SCHEMA_VERSION ||
+            sidecar.sessionId != sessionId ||
+            sidecar.gaps.map(RecordingGapRecord::gapId).toSet().size != sidecar.gaps.size ||
+            sidecar.gaps.any { gap ->
+                gap.gapId.isBlank() ||
+                    gap.startElapsedRealtimeNanos < 0 ||
+                    gap.endElapsedRealtimeNanos?.let { it < gap.startElapsedRealtimeNanos } == true ||
+                    gap.detectedBy.isBlank() ||
+                    RecordingGapReason.values().none { it.name == gap.reason }
+            }
+        ) {
+            throw IOException("Gap sidecar does not match the recording session.")
+        }
+        return sidecar
+    }
+
+    private fun readEncryptedMetadata(
+        file: File,
+        sessionId: String,
+        associatedFileNames: List<String>,
+    ): ByteArray {
+        val sessionCrypto = crypto
+            ?: throw IOException("Unlock the recovery key to read encrypted recording metadata.")
+        var lastFailure: IOException? = null
+        val aadCandidates = associatedFileNames
+            .flatMap { RecordingAssociatedData.metadataReadCandidates(sessionId, it) }
+            .distinctBy { it.contentToString() }
+        aadCandidates.forEach { aad ->
+            try {
+                return DurableFileOperations.readEncrypted(file, sessionCrypto, aad)
+            } catch (exception: IOException) {
+                if (!file.isFile) throw exception
+                lastFailure = exception
+            }
+        }
+        throw IOException("Unable to decrypt metadata file ${file.name}.", lastFailure)
+    }
+
+    private fun recoverGapSidecarParts() {
+        if (crypto == null || !sessionsDirectory.isDirectory) return
+        val directories = sessionsDirectory.listFiles()
+            ?.filter(File::isDirectory)
+            ?.sortedBy(File::getName)
+            ?: throw IOException("Unable to list recording sessions for gap recovery.")
+        directories.forEach { directory ->
+            if (!SAFE_SESSION_ID.matches(directory.name) ||
+                !directory.canonicalFile.toPath().startsWith(sessionsDirectory.canonicalFile.toPath())
+            ) {
+                throw IOException("Invalid recording session directory during gap recovery.")
+            }
+            recoverGapSidecarParts(directory, directory.name)
+        }
+    }
+
+    private fun recoverGapSidecarParts(sessionDirectory: File, sessionId: String) {
+        val parts = sessionDirectory.listFiles()
+            ?.filter { it.isFile && isGapSidecarPart(it.name) }
+            ?.sortedBy(File::getName)
+            ?: throw IOException("Unable to inspect gap metadata writes.")
+        if (parts.isEmpty()) return
+
+        val target = File(sessionDirectory, "$GAPS_SIDECAR_NAME.ev")
+        val targetIsReadable = if (target.isFile) {
+            try {
+                decodeGaps(target, sessionId)
+                true
+            } catch (exception: IOException) {
+                preserveMetadataFile(sessionId, target, "UNDECRYPTABLE_METADATA")
+                false
+            }
+        } else {
+            false
+        }
+
+        val validParts = mutableListOf<File>()
+        parts.forEach { part ->
+            try {
+                decodeGapPart(part, sessionId, target.name)
+                validParts += part
+            } catch (exception: IOException) {
+                preserveMetadataFile(sessionId, part, "UNDECRYPTABLE_GAP_PART")
+            }
+        }
+
+        if (target.exists()) {
+            val reason = if (targetIsReadable) {
+                "UNCOMMITTED_GAP_PART"
+            } else {
+                "PART_BLOCKED_BY_UNREADABLE_TARGET"
+            }
+            validParts.forEach { preserveMetadataFile(sessionId, it, reason) }
+            return
+        }
+        if (validParts.isEmpty()) return
+
+        val selected = validParts.maxWithOrNull(
+            compareBy<File> { it.lastModified() }.thenBy { it.name },
+        ) ?: return
+        DurableFileOperations.moveFileAtomically(selected, target, replaceExisting = false)
+        validParts.filterNot { it == selected }.forEach {
+            preserveMetadataFile(sessionId, it, "SUPERSEDED_GAP_PART")
+        }
+    }
+
+    private fun decodeGapPart(partFile: File, sessionId: String, finalFileName: String) {
+        val bytes = readEncryptedMetadata(
+            partFile,
+            sessionId,
+            listOf(finalFileName, partFile.name),
+        )
+        decodeGapSidecar(bytes, sessionId)
+    }
+
+    private fun isGapSidecarPart(fileName: String): Boolean =
+        fileName == "$GAPS_SIDECAR_NAME.ev.part" ||
+            fileName == "$GAPS_SIDECAR_NAME.part" ||
+            (fileName.startsWith("$GAPS_SIDECAR_NAME.ev.") && fileName.endsWith(".part"))
+
+    private fun preserveUndecryptableMetadata(sessionId: String, file: File) {
+        preserveMetadataFile(sessionId, file, "UNDECRYPTABLE_METADATA")
+    }
+
+    private fun preserveMetadataFile(sessionId: String, file: File, reasonCode: String) {
+        if (!file.isFile) return
+        val directory = safeSessionDirectory(sessionId)
+        val original = file.canonicalFile
+        if (original.parentFile != directory.canonicalFile ||
+            !original.name.matches(Regex("[A-Za-z0-9_.-]{1,160}"))
+        ) {
+            throw IOException("Refusing to quarantine metadata outside its session directory.")
+        }
+        val byteCount = original.length()
+        val sha256 = DurableFileOperations.sha256(original)
+        val quarantineDirectory = File(directory, RECOVERY_QUARANTINE_DIRECTORY)
+        if (!quarantineDirectory.isDirectory && !quarantineDirectory.mkdirs()) {
+            throw IOException("Unable to create metadata recovery quarantine.")
+        }
+        val baseName = "${original.name}.$sha256.copy"
+        var quarantinedFile = File(quarantineDirectory, baseName)
+        if (quarantinedFile.exists() &&
+            (quarantinedFile.length() != byteCount ||
+                DurableFileOperations.sha256(quarantinedFile) != sha256)
+        ) {
+            quarantinedFile = File(quarantineDirectory, "${original.name}.$sha256.${UUID.randomUUID()}.copy")
+        }
+        if (!quarantinedFile.isFile) {
+            val temporary = File(quarantineDirectory, ".${UUID.randomUUID()}.part")
+            try {
+                FileInputStream(original).use { input ->
+                    FileOutputStream(temporary, false).use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                        output.fd.sync()
+                    }
+                }
+                if (temporary.length() != byteCount ||
+                    DurableFileOperations.sha256(temporary) != sha256 ||
+                    DurableFileOperations.sha256(original) != sha256
+                ) {
+                    throw IOException("Metadata changed while being preserved.")
+                }
+                try {
+                    DurableFileOperations.moveFileAtomically(
+                        temporary,
+                        quarantinedFile,
+                        replaceExisting = false,
+                    )
+                } catch (exception: IOException) {
+                    if (!quarantinedFile.isFile ||
+                        quarantinedFile.length() != byteCount ||
+                        DurableFileOperations.sha256(quarantinedFile) != sha256
+                    ) {
+                        throw exception
+                    }
+                }
+            } finally {
+                if (temporary.exists() && !temporary.delete()) {
+                    throw IOException("Unable to clean a temporary metadata quarantine copy.")
+                }
+            }
+        }
+
+        val relativePath = "$sessionId/$RECOVERY_QUARANTINE_DIRECTORY/${quarantinedFile.name}"
+        val noteId = UUID.nameUUIDFromBytes(
+            "$sessionId\u0000${original.name}\u0000$sha256".toByteArray(),
+        ).toString()
+        dao.insertMetadataRecoveryNote(
+            MetadataRecoveryNoteEntity(
+                noteId = noteId,
+                sessionId = sessionId,
+                fileName = original.name,
+                quarantineRelativePath = relativePath,
+                byteCount = byteCount,
+                sha256 = sha256,
+                reasonCode = reasonCode,
+                createdAtMillis = System.currentTimeMillis().coerceAtLeast(0),
+            ),
+        )
+        Log.w(
+            RECOVERY_LOG_TAG,
+            "Preserved unreadable metadata file: session=$sessionId file=${original.name} " +
+                "bytes=$byteCount sha256=$sha256 reason=$reasonCode",
+        )
     }
 
     private fun decodeBookmarks(file: File, sessionId: String): RecordingBookmarksSidecar {
@@ -705,23 +951,32 @@ internal class RecordingCatalogRepository(
         return file
     }
 
-    private fun migrateLegacyMetadata() {
+    private fun migrateLegacyMetadata(snapshot: CatalogSnapshot) {
         if (crypto == null || !sessionsDirectory.isDirectory) return
-        val snapshot = CatalogRebuilder(sessionsDirectory, crypto).rebuild()
         snapshot.sessions.forEach { sidecar ->
             val directory = File(sessionsDirectory, sidecar.sessionId)
-            if (File(directory, SESSION_SIDECAR_NAME).isFile) {
+            if (File(directory, SESSION_SIDECAR_NAME).isFile &&
+                !File(directory, "$SESSION_SIDECAR_NAME.ev").exists()
+            ) {
                 persistSession(sidecar)
             }
         }
         snapshot.segments.forEach { sidecar ->
             val directory = File(sessionsDirectory, sidecar.sessionId)
-            if (File(directory, "segment-%06d.json".format(sidecar.segmentIndex)).isFile) {
+            val sidecarName = "segment-%06d.json".format(sidecar.segmentIndex)
+            if (File(directory, sidecarName).isFile &&
+                !File(directory, "$sidecarName.ev").exists()
+            ) {
                 persistSegment(sidecar)
             }
         }
-        snapshot.gaps.groupBy(RecordingGapEntity::sessionId).forEach { (id, gaps) ->
-            gaps.forEach(::persistGap)
+        snapshot.gaps.groupBy(RecordingGapEntity::sessionId).forEach { (sessionId, gaps) ->
+            val directory = File(sessionsDirectory, sessionId)
+            if (File(directory, GAPS_SIDECAR_NAME).isFile &&
+                !File(directory, "$GAPS_SIDECAR_NAME.ev").exists()
+            ) {
+                gaps.forEach(::persistGap)
+            }
         }
     }
 
@@ -749,12 +1004,17 @@ internal class RecordingCatalogRepository(
 
     private companion object {
         val TRANSCRIPT_SPANS_JSON = Json { encodeDefaults = true }
+        val INITIALIZATION_MUTEX = Any()
+        val GAP_WRITE_MUTEX = Any()
         const val SESSIONS_DIRECTORY = "sessions"
         const val SESSION_SIDECAR_NAME = "session.json"
         const val GAPS_SIDECAR_NAME = "gaps.json"
         const val BOOKMARKS_SIDECAR_NAME = "bookmarks.json"
         const val GAP_SIDECAR_SCHEMA_VERSION = 1
         const val ENCRYPTED_METADATA_SUFFIX = ".json.ev"
+        const val LEGACY_METADATA_MIGRATION_ID = "legacy-sidecars-to-encrypted-v1"
+        const val RECOVERY_QUARANTINE_DIRECTORY = ".recovery-quarantine"
+        const val RECOVERY_LOG_TAG = "EchoVaultMetadata"
         val SAFE_SESSION_ID = Regex("[A-Za-z0-9_-]+")
     }
 }

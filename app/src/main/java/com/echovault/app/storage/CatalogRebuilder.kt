@@ -15,6 +15,7 @@ internal data class CatalogSnapshot(
 internal class CatalogRebuilder(
     private val sessionsDirectory: File,
     private val crypto: SessionCrypto? = null,
+    private val onUndecryptableMetadata: (String, File) -> Unit = { _, _ -> },
 ) {
     fun rebuild(): CatalogSnapshot {
         if (!sessionsDirectory.exists()) return CatalogSnapshot(emptyList(), emptyList())
@@ -59,7 +60,9 @@ internal class CatalogRebuilder(
                     }
                 }
                 val hasUnfinishedWrite = directory.listFiles()
-                    ?.any { file -> file.name.endsWith(".part") }
+                    ?.any { file ->
+                        file.name.endsWith(".part") && !isGapSidecarPart(file.name)
+                    }
                     ?: throw IOException("Unable to inspect unfinished writes in ${directory.name}.")
                 val needsRecovery = hasUnfinishedWrite ||
                     reconstructedSession.state == PersistedSessionState.RECORDING ||
@@ -140,7 +143,7 @@ internal class CatalogRebuilder(
 
     private fun readSegmentSidecars(directory: File): List<SegmentSidecar> {
         val segmentFiles = listSessionSidecars(directory)
-        return segmentFiles.map { segmentFile ->
+        return segmentFiles.mapNotNull { segmentFile ->
             val encrypted = segmentFile.name.endsWith(ENCRYPTED_JSON_SUFFIX)
             val baseName = if (encrypted) {
                 segmentFile.name.removeSuffix(ENCRYPTED_JSON_SUFFIX)
@@ -149,7 +152,7 @@ internal class CatalogRebuilder(
             }
             val bytes = if (encrypted) {
                 readMetadata(directory, baseName + JSON_SUFFIX)
-                    ?: throw IOException("Encrypted segment sidecar is unavailable: ${segmentFile.name}.")
+                    ?: return@mapNotNull null
             } else {
                 segmentFile.readBytes()
             }
@@ -209,19 +212,24 @@ internal class CatalogRebuilder(
             val sessionCrypto = crypto
                 ?: throw IOException("Unlock the recovery key to read encrypted recording metadata.")
             val sessionId = directory.name
-            return try {
-                DurableFileOperations.readEncrypted(
-                    encryptedFile,
-                    sessionCrypto,
-                    RecordingAssociatedData.metadata(sessionId, encryptedName),
-                )
-            } catch (exception: Exception) {
-                throw IOException("Unable to decrypt metadata file ${encryptedFile.name}.", exception)
+            RecordingAssociatedData.metadataReadCandidates(sessionId, encryptedName).forEach { aad ->
+                try {
+                    return DurableFileOperations.readEncrypted(encryptedFile, sessionCrypto, aad)
+                } catch (_: IOException) {
+                    if (!encryptedFile.isFile) return null
+                }
             }
+            onUndecryptableMetadata(sessionId, encryptedFile)
+            return null
         }
         val plainFile = File(directory, baseName)
         return plainFile.takeIf(File::isFile)?.readBytes()
     }
+
+    private fun isGapSidecarPart(fileName: String): Boolean =
+        fileName == "$GAPS_SIDECAR_NAME.ev.part" ||
+            fileName == "$GAPS_SIDECAR_NAME.part" ||
+            (fileName.startsWith("$GAPS_SIDECAR_NAME.ev.") && fileName.endsWith(".part"))
 
     private fun listSessionDirectories(): List<File> = sessionsDirectory.listFiles()
         ?.filter { it.isDirectory }

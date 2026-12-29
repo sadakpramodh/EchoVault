@@ -14,12 +14,13 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 internal object DurableFileOperations {
-    fun writeAtomically(target: File, bytes: ByteArray) {
+    fun writeAtomically(target: File, bytes: ByteArray, temporaryFile: File? = null) {
         val parent = target.parentFile ?: throw IOException("Metadata path has no parent directory.")
         if (!parent.isDirectory && !parent.mkdirs()) {
             throw IOException("Unable to create metadata directory.")
         }
-        val temporary = File(parent, "${target.name}.part")
+        val temporary = temporaryFile ?: File(parent, "${target.name}.part")
+        validateTemporaryFile(parent, temporary, temporaryFile != null)
         FileOutputStream(temporary, false).use { output ->
             output.write(bytes)
             output.flush()
@@ -33,12 +34,14 @@ internal object DurableFileOperations {
         bytes: ByteArray,
         crypto: SessionCrypto,
         associatedData: ByteArray,
+        temporaryFile: File? = null,
     ) {
         val parent = target.parentFile ?: throw IOException("Metadata path has no parent directory.")
         if (!parent.isDirectory && !parent.mkdirs()) {
             throw IOException("Unable to create metadata directory.")
         }
-        val temporary = File(parent, "${target.name}.part")
+        val temporary = temporaryFile ?: File(parent, "${target.name}.part")
+        validateTemporaryFile(parent, temporary, temporaryFile != null)
         val output = FileOutputStream(temporary, false)
         try {
             val nonClosingOutput = object : FilterOutputStream(output) {
@@ -146,6 +149,15 @@ internal object DurableFileOperations {
             throw IOException("Atomic rename is not supported for ${target.name}.", exception)
         } catch (exception: IOException) {
             throw IOException("Unable to atomically finalize ${target.name}.", exception)
+        }
+    }
+
+    private fun validateTemporaryFile(parent: File, temporary: File, requireNew: Boolean) {
+        if (temporary.canonicalFile.parentFile != parent.canonicalFile) {
+            throw IOException("Temporary metadata path must be in the target directory.")
+        }
+        if (requireNew && temporary.exists()) {
+            throw IOException("Refusing to overwrite an existing temporary metadata file.")
         }
     }
 
