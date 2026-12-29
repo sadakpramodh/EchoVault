@@ -287,7 +287,6 @@ internal class TranscriptionPipeline(
                 }
             }
         } catch (cancelled: CancellationException) {
-            store.cancel(jobId, nowMillis())
             throw cancelled
         } catch (_: Exception) {
             store.fail(jobId, RECOGNITION_FAILED, nowMillis())

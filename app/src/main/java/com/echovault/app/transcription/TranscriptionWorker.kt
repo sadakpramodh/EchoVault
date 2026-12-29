@@ -32,7 +32,6 @@ internal class TranscriptionWorker(
         try {
             processJob(jobId)
         } catch (cancelled: CancellationException) {
-            cancelJob(jobId)
             throw cancelled
         } catch (exception: Exception) {
             Log.e(TAG, "Transcription worker failed: ${exception.javaClass.simpleName}")
@@ -124,7 +123,6 @@ internal class TranscriptionWorker(
                 pcm.fill(0f)
             }
         } catch (cancelled: CancellationException) {
-            queue.cancel(jobId, System.currentTimeMillis())
             throw cancelled
         } catch (failure: JobFailure) {
             repository.fail(jobId, failure.errorCode, System.currentTimeMillis())
@@ -141,17 +139,6 @@ internal class TranscriptionWorker(
         val powerManager = applicationContext.getSystemService(PowerManager::class.java)
             ?: return false
         return shouldBackOffForThermalStatus(powerManager.currentThermalStatus)
-    }
-
-    private fun cancelJob(jobId: String) {
-        try {
-            val crypto = LocalKeyManager(File(applicationContext.filesDir, KEYSET_PATH))
-                .unlockWithDeviceKey() ?: return
-            TranscriptionQueue(RecordingCatalogRepository(applicationContext, crypto))
-                .cancel(jobId, System.currentTimeMillis())
-        } catch (exception: Exception) {
-            Log.e(TAG, "Transcription cancellation persistence failed: ${exception.javaClass.simpleName}")
-        }
     }
 
     private fun failJob(jobId: String, errorCode: String): Boolean {

@@ -154,12 +154,12 @@ class TranscriptionPipelineTest {
             )
             throw AssertionError("Expected the cancelled recognizer to stop the pipeline.")
         } catch (_: CancellationException) {
-            // Cancellation is observable to the caller; the persisted job remains retryable.
+            // A worker stop is observable to the caller and leaves job recovery to WorkManager.
         }
 
-        assertEquals(TranscriptionJobState.CANCELLED, queue.get(job.spec.jobId)?.state)
+        assertEquals(TranscriptionJobState.RUNNING, queue.get(job.spec.jobId)?.state)
         assertEquals(setOf(0), repository.checkpoints(job.spec.jobId).keys)
-        assertTrue(queue.retry(job.spec.jobId, 3_000))
+        assertTrue(queue.requeueInterrupted(job.spec.jobId, 3_000))
 
         val retried = pipeline.process(
             jobId = job.spec.jobId,

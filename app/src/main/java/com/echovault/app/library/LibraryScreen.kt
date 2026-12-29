@@ -162,6 +162,7 @@ internal fun LibraryScreen(
     var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
     var loadedSessionId by remember { mutableStateOf<String?>(null) }
     var waveformPeaks by remember { mutableStateOf<Map<SegmentKey, ByteArray>>(emptyMap()) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -543,6 +544,7 @@ internal fun LibraryScreen(
     fun requestTranscription(keys: List<SegmentKey>) {
         val model = installedModels.preferredTranscriptionModel()
         if (model == null) {
+            statusMessage = null
             error = "Import a speech model first to enable transcription."
             onOpenModels()
             return
@@ -557,6 +559,7 @@ internal fun LibraryScreen(
                 ?.let { key to it }
         }
         if (selectedAudio.isEmpty()) {
+            statusMessage = null
             error = "No finalized recordings are available to transcribe."
             return
         }
@@ -594,13 +597,15 @@ internal fun LibraryScreen(
                     }
                     count
                 }
-                error = if (activeCount == 0) {
+                error = null
+                statusMessage = if (activeCount == 0) {
                     "The selected recordings already have completed transcriptions."
                 } else {
                     "Queued or already processing $activeCount recording(s) for on-device transcription."
                 }
                 refresh()
             } catch (exception: Exception) {
+                statusMessage = null
                 error = exception.message ?: "Transcription jobs could not be queued."
             }
         }
@@ -739,6 +744,22 @@ internal fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+            if (error == null) {
+                statusMessage?.let {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            it,
+                            modifier = Modifier.padding(14.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
             if (installedModels.isEmpty()) {
