@@ -298,6 +298,7 @@ internal fun DiagnosticsScreen(
     onOpenBatteryGuide: () -> Unit,
     onConfigurePin: () -> Unit,
     onDisableLock: () -> Unit,
+    onOpenTranscriptionBenchmark: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -385,6 +386,16 @@ internal fun DiagnosticsScreen(
                     Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
                     Text("OEM battery checklist")
+                }
+                onOpenTranscriptionBenchmark?.let { openBenchmark ->
+                    OutlinedButton(
+                        onClick = openBenchmark,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    ) {
+                        Icon(Icons.Outlined.GraphicEq, contentDescription = null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("Transcription benchmark (debug)")
+                    }
                 }
             }
             if (appLockEnabled) {

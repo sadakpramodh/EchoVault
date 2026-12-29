@@ -117,7 +117,17 @@ internal fun EchoVaultNavigation(
                     navController.navigate(PIN_ROUTE)
                 },
                 onDisableLock = onDisableLock,
+                onOpenTranscriptionBenchmark = if (BuildConfig.DEBUG) {
+                    { navController.navigate(TRANSCRIPTION_BENCHMARK_ROUTE) }
+                } else {
+                    null
+                },
             )
+        }
+        if (BuildConfig.DEBUG) {
+            composable(TRANSCRIPTION_BENCHMARK_ROUTE) {
+                TranscriptionBenchmarkScreen(onBack = { navController.popBackStack() })
+            }
         }
         composable(BATTERY_ROUTE) {
             BatteryGuideScreen(onBack = { navController.popBackStack() })
@@ -252,6 +262,7 @@ private const val HOME_ROUTE = "home"
 private const val DIAGNOSTICS_ROUTE = "diagnostics"
 private const val BATTERY_ROUTE = "battery"
 private const val PIN_ROUTE = "pin"
+private const val TRANSCRIPTION_BENCHMARK_ROUTE = "transcription-benchmark"
 private const val TOP_LEVEL_PAGES = 2
 private const val RECORD_PAGE = 0
 private const val LIBRARY_PAGE = 1

@@ -66,5 +66,5 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 
 ### Engineering limits
 
-- This remains an engineering build. The Room database index (including timestamps and paths) is not encrypted, and legacy plaintext audio is not migrated. Clearing app data or losing the device can make encrypted recordings inaccessible. There is no in-app bundle restore or AI processing. Do not rely on this build as the only copy of important audio.
+- This remains an engineering build. The Room database index (including timestamps and paths) is not encrypted, and legacy plaintext audio is not migrated. Clearing app data or losing the device can make encrypted recordings inaccessible. There is no in-app bundle restore or release transcription pipeline. The debug build has a transcription benchmark-status screen and does not claim model accuracy or performance. Do not rely on this build as the only copy of important audio.
 - Physical-device endurance, real crash recovery/playback, SAF export and copy verification, biometric/device credential behavior, call/interference behavior, threshold suitability, codec quality, Keystore behavior, passphrase KDF performance, and OEM power behavior remain unverified. Treat the five-minute AAC segment target and storage thresholds as provisional.
