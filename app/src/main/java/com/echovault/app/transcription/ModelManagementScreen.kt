@@ -402,7 +402,7 @@ private fun createModelStager(context: Context): ModelImportStager {
     }
     return ModelImportStager(
         modelsDirectory = File(context.filesDir, MODELS_DIRECTORY),
-        validator = SherpaOnnxAdapter.validator(context.assets),
+        validator = SherpaOnnxAdapter.validator(),
         useGuard = ModelUseGuard { modelId, revision ->
             repository?.hasActiveTranscriptionJob(modelId, revision) ?: true
         },

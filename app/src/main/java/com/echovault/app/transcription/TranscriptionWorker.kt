@@ -98,11 +98,7 @@ internal class TranscriptionWorker(
             ).decode(segment) { isStopped }
             try {
                 val chunks = EnergyVoiceActivityDetector.detect(pcm, TRANSCRIPTION_SAMPLE_RATE_HZ)
-                val recognizer = SherpaOnnxAdapter.recognizer(
-                    applicationContext.assets,
-                    model,
-                    files,
-                )
+                val recognizer = SherpaOnnxAdapter.recognizer(model, files)
                 try {
                     val pipeline = TranscriptionPipeline(repository, recognizer)
                     when (

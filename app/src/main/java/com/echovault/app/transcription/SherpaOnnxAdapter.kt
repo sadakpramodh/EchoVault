@@ -1,6 +1,5 @@
 package com.echovault.app.transcription
 
-import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
@@ -11,10 +10,9 @@ import com.k2fsa.sherpa.onnx.OfflineStream
 import java.io.File
 
 internal object SherpaOnnxAdapter {
-    fun validator(assetManager: AssetManager): ModelImportValidator =
+    fun validator(): ModelImportValidator =
         ModelImportValidator { model, filesByPath ->
             val recognizer = createRecognizer(
-                assetManager = assetManager,
                 adapter = model.adapter,
                 languageTags = model.languageTags,
                 filesByPath = filesByPath,
@@ -23,13 +21,11 @@ internal object SherpaOnnxAdapter {
         }
 
     fun recognizer(
-        assetManager: AssetManager,
         model: InstalledModelRecord,
         filesByPath: Map<String, File>,
     ): SpeechRecognizer =
         SherpaSpeechRecognizer(
             recognizer = createRecognizer(
-                assetManager = assetManager,
                 adapter = model.adapter,
                 languageTags = model.languageTags,
                 filesByPath = filesByPath,
@@ -38,7 +34,6 @@ internal object SherpaOnnxAdapter {
         )
 
     private fun createRecognizer(
-        assetManager: AssetManager,
         adapter: ModelAdapterType,
         languageTags: List<String>,
         filesByPath: Map<String, File>,
@@ -86,7 +81,8 @@ internal object SherpaOnnxAdapter {
             featConfig = featureConfig
             this.modelConfig = modelConfig
         }
-        return OfflineRecognizer(assetManager, recognizerConfig)
+        // Imported weights are app-private files, not assets.
+        return OfflineRecognizer(config = recognizerConfig)
     }
 
     private class SherpaSpeechRecognizer(
