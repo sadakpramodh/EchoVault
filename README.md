@@ -53,7 +53,8 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 ### M6 verified export
 
 - From a session, day, or selected date range, choose a SAF destination and export original raw ADTS AAC segments. Decrypted AAC is the default; an encrypted bundle is optional and includes the passphrase-wrapped recording keyset. Decrypted exports can optionally include additional `.m4a` copies, muxed from the original AAC frames without re-encoding; these plaintext copies are not included in encrypted bundles.
-- Every exported file is read back and checked for byte count and SHA-256. `manifest.json` records sessions, segment timing, known gaps, and file hashes; `manifest.sha256` independently checks the manifest.
+- Every exported file is read back and checked for byte count and SHA-256. `manifest.json` records sessions, segment timing, known gaps, file hashes, and any explicitly included transcripts; `manifest.sha256` independently checks the manifest.
+- A decrypted export can optionally include TXT, SRT, and JSON transcript files with language tags, model revision, edit-history count, and quality flags. The verifier checks their hashes and cross-validates SRT/JSON/TXT; transcript files are plaintext and are never added to encrypted bundles.
 - Verify an export on a computer with `python tools/verify/verify.py <export-folder>`. For an encrypted bundle, install the optional pinned dependencies from `tools/verify/requirements.txt` and use `--decrypt`; the tool prompts for the recovery passphrase and authenticates/decrypts each segment without writing plaintext audio.
 - EchoVault does not yet import/restore bundles into the app. SAF export, `.m4a` muxing, device-to-computer copying, and physical-device read-back are not yet validated.
 
@@ -62,7 +63,6 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 - Users can import supported speech models through Android's file picker after reviewing the model licence. EchoVault validates the required file layout, test-loads the adapter, stores model files privately, and records per-file SHA-256 and size. Imported files are trusted as supplied by the user; EchoVault does not fetch or update models.
 - Library actions support manual transcription and status/retry/cancel. Automatic transcription can be Off, While charging, or Anytime; it processes only finalized recordings and offers to backfill when enabled. WorkManager applies battery/charging constraints and retries severe thermal conditions.
 - Decoded audio, transcripts, checkpoints, revisions, and search index remain on-device. Model compatibility and real-world performance still require physical-device verification; no accuracy or performance claims are made.
-- Transcript TXT/SRT/JSON export and quality flags are not implemented; current export covers audio and recording metadata.
 
 ### M7 onboarding and hardening
 

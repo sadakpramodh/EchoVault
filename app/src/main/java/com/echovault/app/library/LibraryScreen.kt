@@ -85,8 +85,10 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.crypto.LocalKeyManager
 import com.echovault.app.export.ExportManager
+import com.echovault.app.export.ExportSourceTranscript
 import com.echovault.app.export.ExportSourceGap
 import com.echovault.app.export.ExportSourceSegment
+import com.echovault.app.export.ExportTranscriptSpan
 import com.echovault.app.export.SafExportTarget
 import com.echovault.app.storage.AudioSegmentEntity
 import com.echovault.app.storage.RecordingBookmarkEntity
@@ -109,6 +111,7 @@ import com.echovault.app.transcription.TranscriptionJobState
 import com.echovault.app.transcription.TranscriptionQueue
 import com.echovault.app.transcription.TranscriptionWorkScheduler
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -170,17 +173,26 @@ internal fun LibraryScreen(
     var showDateRangePicker by remember { mutableStateOf(false) }
     var encryptedExport by remember { mutableStateOf(false) }
     var includeM4aCopy by remember { mutableStateOf(false) }
+    var includeTranscripts by remember { mutableStateOf(false) }
     var pendingExportSegments by remember { mutableStateOf<List<ExportSourceSegment>?>(null) }
     var pendingExportGaps by remember { mutableStateOf<List<ExportSourceGap>>(emptyList()) }
+    var pendingExportTranscripts by remember {
+        mutableStateOf<List<ExportSourceTranscript>>(emptyList())
+    }
+    var pendingExportTranscriptsRequested by remember { mutableStateOf(false) }
     var pendingExportM4a by remember { mutableStateOf(false) }
+    var isPreparingExport by remember { mutableStateOf(false) }
     val dateRangePickerState = rememberDateRangePickerState()
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
         val segments = pendingExportSegments
+        isPreparingExport = false
         if (treeUri != null && segments != null) {
             val encrypted = encryptedExport
             val gaps = pendingExportGaps
+            val transcripts = pendingExportTranscripts
+            val transcriptsRequested = pendingExportTranscriptsRequested
             val includeM4a = pendingExportM4a
             scope.launch {
                 try {
@@ -196,17 +208,26 @@ internal fun LibraryScreen(
                             crypto = crypto,
                             keyEnvelope = envelope,
                             nowWallTimeMillis = System.currentTimeMillis(),
-                        ).export(segments, gaps, encrypted, includeM4a)
+                        ).export(segments, gaps, encrypted, includeM4a, transcripts)
                     }
                     val m4aStatus = if (result.m4aCopyCount > 0) {
                         " with ${result.m4aCopyCount} M4A copy/copies"
                     } else {
                         ""
                     }
-                    error = "Verified ${result.segmentCount}-segment export$m4aStatus saved in " +
+                    val transcriptStatus = if (result.transcriptCount > 0) {
+                        " with ${result.transcriptCount} transcript(s) in TXT, SRT, and JSON"
+                    } else if (transcriptsRequested) {
+                        " (no transcripts were available for the selected recordings)"
+                    } else {
+                        ""
+                    }
+                    error = "Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
                         "${result.folderName} · manifest SHA-256 ${result.manifestSha256}."
                     pendingExportSegments = null
                     pendingExportGaps = emptyList()
+                    pendingExportTranscripts = emptyList()
+                    pendingExportTranscriptsRequested = false
                     pendingExportM4a = false
                 } catch (exception: Exception) {
                     error = exception.message ?: "Export failed before verification completed."
@@ -215,6 +236,8 @@ internal fun LibraryScreen(
         } else {
             pendingExportSegments = null
             pendingExportGaps = emptyList()
+            pendingExportTranscripts = emptyList()
+            pendingExportTranscriptsRequested = false
             pendingExportM4a = false
         }
     }
@@ -372,6 +395,7 @@ internal fun LibraryScreen(
     }
 
     fun requestExport(keys: List<SegmentKey>) {
+        if (isPreparingExport) return
         val selectedKeys = keys.toSet()
         val selectedEntries = entries.mapNotNull { entry ->
             val segments = entry.segments.filter {
@@ -432,7 +456,88 @@ internal fun LibraryScreen(
         pendingExportSegments = exportSegments
         pendingExportGaps = selectedGaps
         pendingExportM4a = includeM4aCopy && !encryptedExport
-        folderPicker.launch(null)
+        val transcriptExportRequested = includeTranscripts && !encryptedExport
+        pendingExportTranscriptsRequested = transcriptExportRequested
+        isPreparingExport = true
+        scope.launch {
+            var pickerLaunched = false
+            try {
+                pendingExportTranscripts = if (transcriptExportRequested) {
+                    withContext(Dispatchers.IO) {
+                        val segmentsByKey = entries.flatMap { entry ->
+                            entry.segments.map {
+                                SegmentKey(entry.session.sessionId, it.segmentIndex) to it
+                            }
+                        }.toMap()
+                        val sessionsById = entries.associateBy { it.session.sessionId }
+                        repository.transcripts()
+                            .filter { SegmentKey(it.sessionId, it.segmentIndex) in selectedKeys }
+                            .map { transcript ->
+                                val segmentKey = SegmentKey(transcript.sessionId, transcript.segmentIndex)
+                                val segment = segmentsByKey[segmentKey]
+                                    ?: throw IOException("Transcript segment is unavailable for export.")
+                                val session = sessionsById[transcript.sessionId]?.session
+                                    ?: throw IOException("Transcript session is unavailable for export.")
+                                val segmentOffsetMillis =
+                                    ((segment.startElapsedRealtimeNanos -
+                                        session.startedElapsedRealtimeNanos) / NANOS_PER_MILLISECOND)
+                                        .coerceAtLeast(0)
+                                val spans = repository.transcriptSegments(transcript.transcriptId)
+                                val languageTags = buildSet {
+                                    transcript.languageTag?.let(::add)
+                                    spans.mapNotNullTo(this) { it.languageTag }
+                                }.sorted().ifEmpty { listOf("und") }
+                                val revisionCount =
+                                    repository.transcriptRevisions(transcript.transcriptId).size
+                                val qualityFlags = buildSet {
+                                    if (languageTags == listOf("und")) add("language_unidentified")
+                                    if (spans.isNotEmpty() && spans.any { it.confidence == null }) {
+                                        add("confidence_unavailable")
+                                    }
+                                    if (languageTags.size > 1) add("multiple_languages")
+                                    if (revisionCount > 1) add("revision_history_present")
+                                    if (spans.isEmpty()) add("no_speech_spans")
+                                }.sorted()
+                                ExportSourceTranscript(
+                                    sessionId = transcript.sessionId,
+                                    segmentIndex = transcript.segmentIndex,
+                                    languageTags = languageTags,
+                                    modelId = transcript.modelId,
+                                    modelRevision = transcript.modelRevision,
+                                    revisionCount = revisionCount,
+                                    qualityFlags = qualityFlags,
+                                    text = transcript.text,
+                                    spans = spans.mapNotNull {
+                                        val startMillis =
+                                            (it.startTimeMillis - segmentOffsetMillis).coerceAtLeast(0)
+                                        val endMillis =
+                                            (it.endTimeMillis - segmentOffsetMillis)
+                                                .coerceAtMost(segment.durationMillis)
+                                        if (endMillis <= startMillis) return@mapNotNull null
+                                        ExportTranscriptSpan(
+                                            startTimeMillis = startMillis,
+                                            endTimeMillis = endMillis,
+                                            text = it.text,
+                                            languageTag = it.languageTag,
+                                            confidence = it.confidence,
+                                        )
+                                    },
+                                )
+                            }
+                    }
+                } else {
+                    emptyList()
+                }
+                folderPicker.launch(null)
+                pickerLaunched = true
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                error = exception.message ?: "Transcript export data could not be loaded."
+            } finally {
+                if (!pickerLaunched) isPreparingExport = false
+            }
+        }
     }
 
     fun requestTranscription(keys: List<SegmentKey>) {
@@ -570,7 +675,7 @@ internal fun LibraryScreen(
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                     Text(
-                        "Exports are user-initiated and verified before they are reported as complete.",
+                        "Exports are user-initiated and verified before they are reported as complete. Transcript files are plaintext and are included only when selected in a decrypted export.",
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -596,6 +701,7 @@ internal fun LibraryScreen(
                                 onClick = {
                                     encryptedExport = true
                                     includeM4aCopy = false
+                                    includeTranscripts = false
                                 },
                                 label = { Text("Encrypted bundle") },
                             )
@@ -608,6 +714,17 @@ internal fun LibraryScreen(
                             )
                             Text(
                                 "Also include plaintext .m4a copies (decrypted exports only)",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = includeTranscripts,
+                                enabled = !encryptedExport,
+                                onCheckedChange = { includeTranscripts = it },
+                            )
+                            Text(
+                                "Include plaintext TXT, SRT, and JSON transcripts (decrypted exports only)",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

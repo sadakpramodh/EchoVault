@@ -20,7 +20,7 @@ The versioned recording catalog is rebuildable from recording sidecars. On the f
 - The worker decrypts finalized AAC, decodes/resamples it through MediaCodec, detects speech ranges, verifies the imported model files, and calls the sherpa-onnx adapter. It is separate from the capture service and observes only finalized catalog rows.
 - The Transcripts page supports local FTS search, playback through the decrypting data source, waveform seeking, active-span highlighting, manual edits, and restoring a prior revision as a new revision. Queue state, retry, and cancellation are exposed.
 - Catalog rebuilds update recording rows without deleting transcript data for unchanged audio. Removed or hash-changed audio invalidates its dependent transcript and queue rows through the database foreign keys.
-- TXT/SRT/JSON transcript export and explicit transcript quality flags are not implemented yet; current export continues to include audio and recording metadata only.
+- Decrypted exports can optionally include verified TXT/SRT/JSON transcripts. Their manifest records language tags, model revision, revision count, and quality flags; `verify.py` checks file hashes and cross-validates the text, subtitle timing, and JSON. Transcript files are plaintext, so encrypted bundles exclude them.
 - Code and local tests do not establish device compatibility, accuracy, real-time factor, memory use, battery drain, or thermal behavior. The capture/transcription concurrency requirement still needs physical-device verification.
 
 ## Manual model import

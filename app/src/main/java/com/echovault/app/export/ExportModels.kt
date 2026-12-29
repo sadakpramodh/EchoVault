@@ -3,6 +3,27 @@ package com.echovault.app.export
 import java.io.File
 import kotlinx.serialization.Serializable
 
+internal data class ExportSourceTranscript(
+    val sessionId: String,
+    val segmentIndex: Int,
+    val languageTags: List<String>,
+    val modelId: String,
+    val modelRevision: String,
+    val revisionCount: Int,
+    val qualityFlags: List<String>,
+    val text: String,
+    val spans: List<ExportTranscriptSpan>,
+)
+
+@Serializable
+internal data class ExportTranscriptSpan(
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val text: String,
+    val languageTag: String?,
+    val confidence: Float?,
+)
+
 internal data class ExportSourceSegment(
     val sessionId: String,
     val segmentIndex: Int,
@@ -38,6 +59,7 @@ internal data class ExportManifest(
     val files: List<ExportFileRecord>,
     val segments: List<ExportSegmentRecord>,
     val gaps: List<ExportGapRecord>,
+    val transcripts: List<ExportTranscriptRecord> = emptyList(),
 )
 
 @Serializable
@@ -76,10 +98,39 @@ internal data class ExportGapRecord(
     val recovered: Boolean,
 )
 
+@Serializable
+internal data class ExportTranscriptRecord(
+    val sessionId: String,
+    val segmentIndex: Int,
+    val languageTags: List<String>,
+    val modelId: String,
+    val modelRevision: String,
+    val revisionCount: Int,
+    val qualityFlags: List<String>,
+    val txtPath: String,
+    val srtPath: String,
+    val jsonPath: String,
+)
+
+@Serializable
+internal data class ExportTranscriptDocument(
+    val schemaVersion: Int = 1,
+    val sessionId: String,
+    val segmentIndex: Int,
+    val languageTags: List<String>,
+    val modelId: String,
+    val modelRevision: String,
+    val revisionCount: Int,
+    val qualityFlags: List<String>,
+    val text: String,
+    val spans: List<ExportTranscriptSpan>,
+)
+
 internal data class ExportResult(
     val folderName: String,
     val segmentCount: Int,
     val encryptedBundle: Boolean,
     val m4aCopyCount: Int,
     val manifestSha256: String,
+    val transcriptCount: Int = 0,
 )

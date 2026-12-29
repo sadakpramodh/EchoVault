@@ -11,6 +11,7 @@ import java.io.OutputStream
 import java.security.DigestInputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -26,17 +27,31 @@ internal class ExportManager(
         sourceGaps: List<ExportSourceGap>,
         encryptedBundle: Boolean,
         includeM4aCopy: Boolean = false,
+        sourceTranscripts: List<ExportSourceTranscript> = emptyList(),
     ): ExportResult {
         require(sourceSegments.isNotEmpty()) { "Select at least one audio segment to export." }
         require(nowWallTimeMillis >= 0)
         require(!encryptedBundle || !includeM4aCopy) {
             "M4A copies are decrypted audio; disable them for an encrypted bundle."
         }
+        require(!encryptedBundle || sourceTranscripts.isEmpty()) {
+            "Transcript exports are plaintext; disable them for an encrypted bundle."
+        }
         val sortedSegments = sourceSegments.sortedWith(
             compareBy(ExportSourceSegment::sessionId, ExportSourceSegment::segmentIndex),
         )
         if (sortedSegments.map { it.sessionId to it.segmentIndex }.toSet().size != sortedSegments.size) {
             throw IOException("Export contains duplicate audio segments.")
+        }
+        val segmentKeys = sortedSegments.map { it.sessionId to it.segmentIndex }.toSet()
+        if (sourceTranscripts.map { it.sessionId to it.segmentIndex }.toSet().size != sourceTranscripts.size) {
+            throw IOException("Export contains duplicate transcript records.")
+        }
+        sourceTranscripts.forEach { transcript ->
+            validateTranscript(transcript)
+            if ((transcript.sessionId to transcript.segmentIndex) !in segmentKeys) {
+                throw IOException("Transcript export refers to an audio segment not included in this export.")
+            }
         }
         val exportedFiles = mutableListOf<ExportFileRecord>()
         val exportedSegments = sortedSegments.map { segment ->
@@ -82,6 +97,49 @@ internal class ExportManager(
             }
         }
 
+        val exportedTranscripts = sourceTranscripts
+            .sortedWith(compareBy(ExportSourceTranscript::sessionId, ExportSourceTranscript::segmentIndex))
+            .map { transcript ->
+                val basePath = "transcripts/${transcript.sessionId}/segment-%06d".format(
+                    transcript.segmentIndex,
+                )
+                val txtPath = "$basePath.txt"
+                val srtPath = "$basePath.srt"
+                val jsonPath = "$basePath.json"
+                exportedFiles += writeVerified(txtPath, TEXT_MIME_TYPE) { output ->
+                    output.write(transcript.text.toByteArray(Charsets.UTF_8))
+                }
+                exportedFiles += writeVerified(srtPath, TEXT_MIME_TYPE) { output ->
+                    output.write(renderSrt(transcript.spans).toByteArray(Charsets.UTF_8))
+                }
+                val document = ExportTranscriptDocument(
+                    sessionId = transcript.sessionId,
+                    segmentIndex = transcript.segmentIndex,
+                    languageTags = transcript.languageTags,
+                    modelId = transcript.modelId,
+                    modelRevision = transcript.modelRevision,
+                    revisionCount = transcript.revisionCount,
+                    qualityFlags = transcript.qualityFlags,
+                    text = transcript.text,
+                    spans = transcript.spans,
+                )
+                exportedFiles += writeVerified(jsonPath, JSON_MIME_TYPE) { output ->
+                    output.write(JSON.encodeToString(document).toByteArray(Charsets.UTF_8))
+                }
+                ExportTranscriptRecord(
+                    sessionId = transcript.sessionId,
+                    segmentIndex = transcript.segmentIndex,
+                    languageTags = transcript.languageTags,
+                    modelId = transcript.modelId,
+                    modelRevision = transcript.modelRevision,
+                    revisionCount = transcript.revisionCount,
+                    qualityFlags = transcript.qualityFlags,
+                    txtPath = txtPath,
+                    srtPath = srtPath,
+                    jsonPath = jsonPath,
+                )
+            }
+
         val includedSessionIds = exportedSegments.map(ExportSegmentRecord::sessionId).toSet()
         val manifest = ExportManifest(
             createdWallTimeMillis = nowWallTimeMillis,
@@ -105,6 +163,7 @@ internal class ExportManager(
                         recovered = gap.recovered,
                     )
                 },
+            transcripts = exportedTranscripts,
         )
         val manifestBytes = JSON.encodeToString(manifest).toByteArray(Charsets.UTF_8)
         val manifestRecord = writeVerified(MANIFEST_PATH, JSON_MIME_TYPE) { output ->
@@ -121,7 +180,46 @@ internal class ExportManager(
             encryptedBundle = encryptedBundle,
             m4aCopyCount = if (includeM4aCopy) exportedSegments.size else 0,
             manifestSha256 = manifestHash,
+            transcriptCount = exportedTranscripts.size,
         )
+    }
+
+    private fun validateTranscript(transcript: ExportSourceTranscript) {
+        if (!SAFE_SESSION_ID.matches(transcript.sessionId) ||
+            transcript.segmentIndex <= 0 ||
+            transcript.languageTags.isEmpty() ||
+            transcript.languageTags.any { !LANGUAGE_TAG_PATTERN.matches(it) } ||
+            !MODEL_ID_PATTERN.matches(transcript.modelId) ||
+            !SHA256_PATTERN.matches(transcript.modelRevision) ||
+            transcript.revisionCount < 0 ||
+            transcript.qualityFlags.any { !QUALITY_FLAG_PATTERN.matches(it) } ||
+            transcript.spans.any {
+                it.startTimeMillis < 0 ||
+                    it.endTimeMillis <= it.startTimeMillis ||
+                    it.text.isBlank() ||
+                    (it.languageTag != null && !LANGUAGE_TAG_PATTERN.matches(it.languageTag)) ||
+                    (it.confidence != null && (!it.confidence.isFinite() || it.confidence !in 0f..1f))
+            }
+        ) {
+            throw IOException("Transcript export metadata is invalid.")
+        }
+    }
+
+    private fun renderSrt(spans: List<ExportTranscriptSpan>): String =
+        spans.sortedWith(compareBy(ExportTranscriptSpan::startTimeMillis, ExportTranscriptSpan::endTimeMillis))
+            .mapIndexed { index, span ->
+                val safeText = span.text.replace("\r\n", "\n").replace('\r', '\n').replace('\n', ' ')
+                "${index + 1}\n${formatSrtTimestamp(span.startTimeMillis)} --> " +
+                    "${formatSrtTimestamp(span.endTimeMillis)}\n$safeText"
+            }
+            .joinToString("\n\n", postfix = if (spans.isEmpty()) "" else "\n")
+
+    private fun formatSrtTimestamp(milliseconds: Long): String {
+        val hours = milliseconds / MILLIS_PER_HOUR
+        val minutes = milliseconds / MILLIS_PER_MINUTE % 60
+        val seconds = milliseconds / MILLIS_PER_SECOND % 60
+        val millis = milliseconds % MILLIS_PER_SECOND
+        return String.format(Locale.ROOT, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
     }
 
     private fun validateSource(segment: ExportSourceSegment) {
@@ -311,7 +409,13 @@ internal class ExportManager(
         const val OCTET_STREAM_MIME_TYPE = "application/octet-stream"
         const val ENCRYPTED_AUDIO_SUFFIX = ".aac.ev"
         const val MAX_M4A_SOURCE_BYTES = 64 * 1024 * 1024
+        const val MILLIS_PER_SECOND = 1_000L
+        const val MILLIS_PER_MINUTE = 60_000L
+        const val MILLIS_PER_HOUR = 3_600_000L
         val SAFE_SESSION_ID = Regex("[A-Za-z0-9_-]+")
+        val MODEL_ID_PATTERN = Regex("[a-z0-9][a-z0-9-]{1,63}")
+        val LANGUAGE_TAG_PATTERN = Regex("[A-Za-z0-9-]{1,35}")
+        val QUALITY_FLAG_PATTERN = Regex("[a-z][a-z0-9_-]{0,63}")
         val SHA256_PATTERN = Regex("[0-9a-f]{64}")
         val JSON = Json { encodeDefaults = true; prettyPrint = true }
     }
