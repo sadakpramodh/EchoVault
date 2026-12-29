@@ -266,7 +266,7 @@ internal fun TranscriptionScreen(
                 ) {
                     Icon(Icons.Outlined.Security, contentDescription = null)
                     Text(
-                        "Transcription is not running yet. Model verification and background worker wiring are pending; this screen never starts capture or AI work.",
+                        "Manual model import is being built. This screen does not run transcription yet; recordings remain local.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -340,11 +340,15 @@ internal fun TranscriptionScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             ) {
-                Text(
-                    "Model selection and charging-only scheduling will appear after the verified model catalog and worker are available. No automatic transcription is enabled.",
-                    modifier = Modifier.padding(14.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Model catalog and file validation are in place, but file picking and adapter test-loading are not wired into the app yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
 
             SectionTitle(if (query.isBlank()) "Saved transcripts" else "Search results")

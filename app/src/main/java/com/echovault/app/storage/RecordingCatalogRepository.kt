@@ -176,6 +176,9 @@ internal class RecordingCatalogRepository(
     override fun all(): List<TranscriptionJob> =
         dao.transcriptionJobs().map { it.toTranscriptionJob() }
 
+    fun hasActiveTranscriptionJob(modelId: String, revision: String): Boolean =
+        dao.hasActiveTranscriptionJob(modelId, revision)
+
     override fun tryStart(jobId: String, nowMillis: Long): Boolean {
         if (nowMillis < 0) return false
         return dao.tryStartTranscriptionJob(jobId, nowMillis) == 1

@@ -27,6 +27,7 @@ val downloadSherpaOnnxAar = tasks.register("downloadSherpaOnnxAar") {
     outputs.file(artifact)
     outputs.upToDateWhen { artifact.isFile && sha256Hex(artifact) == sherpaOnnxAarSha256 }
     doLast {
+        if (artifact.isFile && sha256Hex(artifact) == sherpaOnnxAarSha256) return@doLast
         artifact.parentFile.mkdirs()
         val partial = File(artifact.parentFile, "${artifact.name}.part")
         val url = URL(

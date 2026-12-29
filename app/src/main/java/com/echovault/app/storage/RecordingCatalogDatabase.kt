@@ -287,6 +287,17 @@ internal interface RecordingCatalogDao {
 
     @Query(
         """
+        SELECT EXISTS(
+            SELECT 1 FROM transcription_jobs
+            WHERE modelId = :modelId AND modelRevision = :revision
+                AND state IN ('QUEUED', 'RUNNING')
+        )
+        """,
+    )
+    fun hasActiveTranscriptionJob(modelId: String, revision: String): Boolean
+
+    @Query(
+        """
         UPDATE transcription_jobs
         SET state = 'RUNNING', attemptCount = attemptCount + 1, errorCode = NULL,
             updatedAtMillis = :nowMillis

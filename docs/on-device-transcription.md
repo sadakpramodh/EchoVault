@@ -15,13 +15,15 @@ The versioned recording catalog is rebuildable from recording sidecars. On the f
 ## Prototype status
 
 - The encrypted catalog now stores timestamped transcript spans, idempotent transcription jobs, and per-chunk checkpoints. Pipeline behavior is exercised with synthetic PCM and a fake recognizer; no fake output is used in production.
-- The Transcripts page supports local FTS search, playback through the decrypting data source, waveform seeking, active-span highlighting, manual edits, and restoring a prior revision as a new revision. Queue state is visible, but model selection, manual job creation, and background scheduling are not connected yet.
-- Real AAC decoding, VAD, model adapters, and WorkManager constraints remain unimplemented. Model pins have not been generated; do not enable inference until the fetcher produces and the catalog review verifies complete metadata.
+- The Transcripts page supports local FTS search, playback through the decrypting data source, waveform seeking, active-span highlighting, manual edits, and restoring a prior revision as a new revision. Queue state is visible, but job creation and background scheduling are not connected yet.
+- Real AAC decoding, VAD, model adapters, and WorkManager constraints remain unimplemented.
 - Catalog rebuilds update recording rows without deleting transcript data for unchanged audio. Removed or hash-changed audio invalidates its dependent transcript and queue rows through the database foreign keys.
 
-## Model pin tooling
+## Manual model import
 
-`tools/models/candidates.json` lists the repository files being evaluated; it contains no trusted pins. Run `python tools/models/fetch_pins.py --candidates tools/models/candidates.json --output tools/models/catalog.pinned.json` from a network that can reach Hugging Face. The script resolves a full commit SHA, records repository licence and gating status, and obtains each file's size and SHA-256 before atomically replacing the output. It rejects missing or abbreviated revisions, missing licences, unaccepted gated repositories, incomplete file metadata, and network failures; HTTP 403 errors explicitly report that the network blocks Hugging Face. Do not hand-edit or treat a catalog as pinned unless the script completes successfully and every field is verified.
+EchoVault does not download models or contact Hugging Face. The bundled catalog describes supported adapters and links to their model pages. The user downloads model files on the phone, selects them through Android's Storage Access Framework, reviews and accepts the listed licence, and imports them into app-private storage. EchoVault checks required file names/layout, available storage, hashes the imported files, and test-loads the adapter before marking a model installed.
+
+Imported files are trusted as supplied by the user; EchoVault does not have pre-published expected checksums for these models. It records each imported file's size and SHA-256 in the installed-model record and associates that provenance with transcripts. If known expected checksums are added to the catalog later, imports must also be checked against those values. Model updates are user-initiated imports; no installed model changes silently.
 
 ## Benchmark status
 
