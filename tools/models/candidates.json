@@ -1,0 +1,35 @@
+{
+  "models": [
+    {
+      "id": "indicconformer-te",
+      "displayName": "IndicConformer Telugu",
+      "adapter": "sherpa-nemo-ctc",
+      "repo": "parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "languageTags": ["te"],
+      "files": ["te/model.int8.onnx", "tokens.txt"],
+      "gatedAccepted": false
+    },
+    {
+      "id": "indicconformer-hi",
+      "displayName": "IndicConformer Hindi",
+      "adapter": "sherpa-nemo-ctc",
+      "repo": "parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "languageTags": ["hi"],
+      "files": ["hi/model.int8.onnx", "tokens.txt"],
+      "gatedAccepted": false
+    },
+    {
+      "id": "whisper-base-multilingual",
+      "displayName": "Whisper Base Multilingual",
+      "adapter": "sherpa-whisper",
+      "repo": "csukuangfj/sherpa-onnx-whisper-base",
+      "languageTags": ["en", "multilingual"],
+      "files": [
+        "base-encoder.int8.onnx",
+        "base-decoder.int8.onnx",
+        "base-tokens.txt"
+      ],
+      "gatedAccepted": false
+    }
+  ]
+}

@@ -12,6 +12,10 @@ Transcription is derived from finalized encrypted recordings. It must never run 
 
 The versioned recording catalog is rebuildable from recording sidecars. On the first encrypted-database open, an existing plaintext Room database and its WAL/SHM files are preserved temporarily; only after the catalog has been rebuilt from sidecars are those plaintext files removed. Transcript text is stored only in the SQLCipher database, with revision history and a full-text index in the same encrypted store, and is never written to sidecars.
 
+## Model pin tooling
+
+`tools/models/candidates.json` lists the repository files being evaluated; it contains no trusted pins. Run `python tools/models/fetch_pins.py --candidates tools/models/candidates.json --output tools/models/catalog.pinned.json` from a network that can reach Hugging Face. The script resolves a full commit SHA, records repository licence and gating status, and obtains each file's size and SHA-256 before atomically replacing the output. It rejects missing or abbreviated revisions, missing licences, unaccepted gated repositories, incomplete file metadata, and network failures; HTTP 403 errors explicitly report that the network blocks Hugging Face. Do not hand-edit or treat a catalog as pinned unless the script completes successfully and every field is verified.
+
 ## Benchmark status
 
 The debug-only Transcription benchmark screen currently records that no consented test clips are available. Accuracy, model-load time, real-time factor, peak memory, battery drain, and thermal behavior are **not measured**. The model defaults above remain provisional; no accuracy or performance claims should be inferred.
