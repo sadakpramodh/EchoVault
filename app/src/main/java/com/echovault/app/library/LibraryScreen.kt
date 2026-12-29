@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -498,22 +500,68 @@ internal fun LibraryScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text("${selected.segments.size} segment(s) · ${selected.gaps.size} gap(s)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val selectedSessionLoaded =
+                            loadedSessionId == selected.session.sessionId &&
+                                player.currentMediaItemIndex in selected.segments.indices
+                        val selectedSessionPlaying = selectedSessionLoaded && isPlaying
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Button(
                                 enabled = selected.segments.isNotEmpty(),
-                                onClick = { play(selected, 0) },
-                            ) { Text("Play session") }
-                            Button(
-                                enabled = player.currentMediaItemIndex in selected.segments.indices &&
-                                    loadedSessionId == selected.session.sessionId,
-                                onClick = {
-                                    if (isPlaying) player.pause() else player.play()
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                                    contentDescription = "Play selected session"
                                 },
-                            ) { Text(if (isPlaying) "Pause" else "Resume") }
-                            TextButton(
-                                enabled = selectedSegments.isNotEmpty(),
-                                onClick = { pendingDelete = selectedSegments.toList() },
-                            ) { Text("Delete selected (${selectedSegments.size})") }
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                onClick = { play(selected, 0) },
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.size(8.dp))
+                                Text("Play session")
+                            }
+                            Button(
+                                enabled = selectedSessionLoaded,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                                    contentDescription = if (selectedSessionPlaying) {
+                                        "Pause selected session"
+                                    } else {
+                                        "Resume selected session"
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                onClick = {
+                                    if (selectedSessionPlaying) player.pause() else player.play()
+                                },
+                            ) {
+                                Icon(
+                                    if (selectedSessionPlaying) {
+                                        Icons.Outlined.Pause
+                                    } else {
+                                        Icons.Outlined.PlayArrow
+                                    },
+                                    contentDescription = null,
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(if (selectedSessionPlaying) "Pause" else "Resume")
+                            }
+                        }
+                        TextButton(
+                            enabled = selectedSegments.isNotEmpty(),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            onClick = { pendingDelete = selectedSegments.toList() },
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text("Delete selected (${selectedSegments.size})")
                         }
                         TextButton(
                             enabled = selected.segments.isNotEmpty(),
