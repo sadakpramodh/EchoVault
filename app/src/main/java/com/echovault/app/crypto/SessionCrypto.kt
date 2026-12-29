@@ -12,6 +12,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 internal class SessionCrypto private constructor(
     private val streamingAead: StreamingAead,
@@ -39,6 +41,17 @@ internal class SessionCrypto private constructor(
 
     internal fun serializedKeysetBytes(): ByteArray =
         serializedKeyset.toByteArray(StandardCharsets.UTF_8)
+
+    internal fun deriveCatalogDatabaseKey(): ByteArray {
+        val keysetBytes = serializedKeysetBytes()
+        return try {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(keysetBytes, "HmacSHA256"))
+            mac.doFinal(CATALOG_DATABASE_KEY_LABEL)
+        } finally {
+            keysetBytes.fill(0)
+        }
+    }
 
     companion object {
         fun generate(): SessionCrypto {
@@ -75,5 +88,8 @@ internal class SessionCrypto private constructor(
                 throw IllegalStateException("Unable to initialize streaming audio encryption.", exception)
             }
         }
+
+        private val CATALOG_DATABASE_KEY_LABEL =
+            "com.echovault:catalog:sqlcipher:v1".toByteArray(StandardCharsets.UTF_8)
     }
 }

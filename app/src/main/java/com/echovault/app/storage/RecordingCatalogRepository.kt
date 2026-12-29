@@ -9,17 +9,17 @@ import java.util.UUID
 
 internal class RecordingCatalogRepository(
     context: Context,
-    private val database: RecordingCatalogDatabase = RecordingCatalogDatabase.get(context),
+    sessionCrypto: SessionCrypto? = null,
+    databaseOverride: RecordingCatalogDatabase? = null,
 ) {
     private val appContext = context.applicationContext
     private val sessionsDirectory = File(appContext.filesDir, SESSIONS_DIRECTORY)
+    private val crypto = sessionCrypto
+    private val database = databaseOverride ?: RecordingCatalogDatabase.get(
+        appContext,
+        sessionCrypto ?: throw IllegalStateException("Unlock the recovery key before opening the catalog."),
+    )
     private val dao = database.catalogDao()
-    @Volatile
-    private var crypto: SessionCrypto? = null
-
-    fun setCrypto(sessionCrypto: SessionCrypto) {
-        crypto = sessionCrypto
-    }
 
     fun persistSession(sidecar: SessionSidecar) {
         val directory = File(sessionsDirectory, sidecar.sessionId)
@@ -84,6 +84,71 @@ internal class RecordingCatalogRepository(
     fun segments(sessionId: String): List<AudioSegmentEntity> = dao.segments(sessionId)
 
     fun bookmarks(sessionId: String): List<RecordingBookmarkEntity> = dao.bookmarks(sessionId)
+
+    fun transcript(sessionId: String, segmentIndex: Int): TranscriptEntity? =
+        dao.transcript(sessionId, segmentIndex)
+
+    fun transcriptRevisions(transcriptId: Long): List<TranscriptRevisionEntity> =
+        dao.transcriptRevisions(transcriptId)
+
+    fun searchTranscripts(query: String): List<TranscriptEntity> =
+        if (query.isBlank()) emptyList() else dao.searchTranscripts(query)
+
+    fun saveTranscript(
+        sessionId: String,
+        segmentIndex: Int,
+        languageTag: String?,
+        modelId: String,
+        modelRevision: String,
+        text: String,
+        createdWallTimeMillis: Long,
+    ): TranscriptEntity {
+        if (!SAFE_SESSION_ID.matches(sessionId) || segmentIndex <= 0 ||
+            modelId.isBlank() || modelRevision.isBlank() || createdWallTimeMillis < 0
+        ) {
+            throw IllegalArgumentException("Transcript metadata is invalid.")
+        }
+        val segment = dao.segment(sessionId, segmentIndex)
+            ?: throw IOException("The selected audio segment is no longer in the library.")
+        var saved: TranscriptEntity? = null
+        database.runInTransaction {
+            val existing = dao.transcript(sessionId, segmentIndex)
+            val updated = if (existing == null) {
+                val candidate = TranscriptEntity(
+                    sessionId = sessionId,
+                    segmentIndex = segment.segmentIndex,
+                    languageTag = languageTag,
+                    modelId = modelId,
+                    modelRevision = modelRevision,
+                    text = text,
+                    createdWallTimeMillis = createdWallTimeMillis,
+                    updatedWallTimeMillis = createdWallTimeMillis,
+                )
+                candidate.copy(transcriptId = dao.insertTranscript(candidate))
+            } else {
+                existing.copy(
+                    languageTag = languageTag,
+                    modelId = modelId,
+                    modelRevision = modelRevision,
+                    text = text,
+                    updatedWallTimeMillis = createdWallTimeMillis,
+                ).also(dao::updateTranscript)
+            }
+            dao.insertTranscriptRevision(
+                TranscriptRevisionEntity(
+                    transcriptId = updated.transcriptId,
+                    revisionNumber = dao.transcriptRevisions(updated.transcriptId).size + 1,
+                    languageTag = languageTag,
+                    modelId = modelId,
+                    modelRevision = modelRevision,
+                    text = text,
+                    createdWallTimeMillis = createdWallTimeMillis,
+                ),
+            )
+            saved = updated
+        }
+        return saved ?: throw IllegalStateException("Transcript transaction did not save a result.")
+    }
 
     fun waveformPeaks(segment: AudioSegmentEntity): ByteArray? {
         val sidecarFile = safeRecordingFile(segment.sidecarRelativePath)
@@ -249,6 +314,7 @@ internal class RecordingCatalogRepository(
             }
             persistSession(sidecar.copy(state = PersistedSessionState.RECOVERY_NEEDED))
         }
+        RecordingCatalogDatabase.completeLegacyMigration()
     }
 
     fun rebuildFromSidecars(): CatalogSnapshot {

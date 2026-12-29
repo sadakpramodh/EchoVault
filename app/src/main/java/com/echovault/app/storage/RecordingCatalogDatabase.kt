@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Fts4
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
@@ -14,8 +15,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.echovault.app.crypto.SessionCrypto
+import java.io.File
+import java.io.IOException
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Entity(tableName = "recording_sessions")
 internal data class RecordingSessionEntity(
@@ -108,6 +114,59 @@ internal data class RecordingBookmarkEntity(
     val label: String?,
 )
 
+@Entity(
+    tableName = "transcripts",
+    foreignKeys = [
+        ForeignKey(
+            entity = AudioSegmentEntity::class,
+            parentColumns = ["sessionId", "segmentIndex"],
+            childColumns = ["sessionId", "segmentIndex"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["sessionId", "segmentIndex"], unique = true)],
+)
+internal data class TranscriptEntity(
+    @PrimaryKey(autoGenerate = true) val transcriptId: Long = 0,
+    val sessionId: String,
+    val segmentIndex: Int,
+    val languageTag: String?,
+    val modelId: String,
+    val modelRevision: String,
+    val text: String,
+    val createdWallTimeMillis: Long,
+    val updatedWallTimeMillis: Long,
+)
+
+@Entity(
+    tableName = "transcript_revisions",
+    foreignKeys = [
+        ForeignKey(
+            entity = TranscriptEntity::class,
+            parentColumns = ["transcriptId"],
+            childColumns = ["transcriptId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("transcriptId")],
+)
+internal data class TranscriptRevisionEntity(
+    @PrimaryKey(autoGenerate = true) val revisionId: Long = 0,
+    val transcriptId: Long,
+    val revisionNumber: Int,
+    val languageTag: String?,
+    val modelId: String,
+    val modelRevision: String,
+    val text: String,
+    val createdWallTimeMillis: Long,
+)
+
+@Fts4(contentEntity = TranscriptEntity::class)
+@Entity(tableName = "transcript_fts")
+internal data class TranscriptFtsEntity(
+    val text: String,
+)
+
 @Dao
 internal interface RecordingCatalogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -133,6 +192,36 @@ internal interface RecordingCatalogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertBookmarks(bookmarks: List<RecordingBookmarkEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertTranscript(transcript: TranscriptEntity): Long
+
+    @Update
+    fun updateTranscript(transcript: TranscriptEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    fun insertTranscriptRevision(revision: TranscriptRevisionEntity)
+
+    @Query(
+        "SELECT * FROM transcripts WHERE sessionId = :sessionId AND segmentIndex = :segmentIndex",
+    )
+    fun transcript(sessionId: String, segmentIndex: Int): TranscriptEntity?
+
+    @Query("SELECT * FROM transcript_revisions WHERE transcriptId = :transcriptId ORDER BY revisionNumber")
+    fun transcriptRevisions(transcriptId: Long): List<TranscriptRevisionEntity>
+
+    @Query(
+        """
+        SELECT transcripts.* FROM transcripts
+        JOIN transcript_fts ON transcripts.transcriptId = transcript_fts.rowid
+        WHERE transcript_fts MATCH :query
+        ORDER BY transcripts.updatedWallTimeMillis DESC
+        """,
+    )
+    fun searchTranscripts(query: String): List<TranscriptEntity>
+
+    @Query("DELETE FROM transcripts WHERE sessionId = :sessionId AND segmentIndex = :segmentIndex")
+    fun deleteTranscript(sessionId: String, segmentIndex: Int)
 
     @Query("SELECT COUNT(*) FROM recording_sessions")
     fun sessionCount(): Int
@@ -212,8 +301,11 @@ internal class RecordingCatalogConverters {
         AudioSegmentEntity::class,
         RecordingGapEntity::class,
         RecordingBookmarkEntity::class,
+        TranscriptEntity::class,
+        TranscriptRevisionEntity::class,
+        TranscriptFtsEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(RecordingCatalogConverters::class)
@@ -226,23 +318,79 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
         @Volatile
         private var instance: RecordingCatalogDatabase? = null
 
-        fun get(context: Context): RecordingCatalogDatabase =
+        @Volatile
+        private var pendingLegacyBackup: LegacyCatalogDatabaseBackup? = null
+
+        private var sqlCipherLoaded = false
+
+        fun get(context: Context, crypto: SessionCrypto): RecordingCatalogDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
+                instance ?: openEncrypted(context.applicationContext, crypto)
+            }
+
+        @Synchronized
+        fun completeLegacyMigration() {
+            pendingLegacyBackup?.delete()
+            pendingLegacyBackup = null
+        }
+
+        @Synchronized
+        private fun openEncrypted(context: Context, crypto: SessionCrypto): RecordingCatalogDatabase {
+            if (!sqlCipherLoaded) {
+                try {
+                    System.loadLibrary("sqlcipher")
+                } catch (error: UnsatisfiedLinkError) {
+                    throw IOException("SQLCipher is unavailable for the encrypted recording catalog.", error)
+                }
+                sqlCipherLoaded = true
+            }
+            val databaseFile = context.getDatabasePath(DATABASE_NAME)
+            val legacyBackup = LegacyCatalogDatabaseBackup.prepare(databaseFile)
+            val password = crypto.deriveCatalogDatabaseKey()
+            val database = try {
+                Room.databaseBuilder(
+                    context,
                     RecordingCatalogDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
-                    .addMigrations(MIGRATION_2_3)
+                    .openHelperFactory(SupportOpenHelperFactory(password))
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
-                    .also { instance = it }
+            } catch (failure: Exception) {
+                restoreLegacyBackup(legacyBackup, failure)
+                throw IOException("The encrypted recording catalog could not be opened.", failure)
+            } catch (failure: LinkageError) {
+                restoreLegacyBackup(legacyBackup, failure)
+                throw IOException("SQLCipher is unavailable for the encrypted recording catalog.", failure)
             }
+            try {
+                database.openHelper.writableDatabase
+            } catch (failure: Exception) {
+                database.close()
+                restoreLegacyBackup(legacyBackup, failure)
+                throw IOException("The encrypted recording catalog could not be opened.", failure)
+            } catch (failure: LinkageError) {
+                database.close()
+                restoreLegacyBackup(legacyBackup, failure)
+                throw IOException("SQLCipher is unavailable for the encrypted recording catalog.", failure)
+            }
+            instance = database
+            pendingLegacyBackup = legacyBackup
+            return database
+        }
+
+        private fun restoreLegacyBackup(backup: LegacyCatalogDatabaseBackup?, failure: Throwable) {
+            try {
+                backup?.restore()
+            } catch (restoreFailure: Exception) {
+                failure.addSuppressed(restoreFailure)
+            }
+        }
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(database: SupportSQLiteDatabase) {
-                database.execSQL(
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `recording_gaps` (
                         `gapId` TEXT NOT NULL,
@@ -258,15 +406,15 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
-                database.execSQL(
+                db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_recording_gaps_sessionId` ON `recording_gaps` (`sessionId`)",
                 )
             }
         }
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
-            override fun migrate(database: SupportSQLiteDatabase) {
-                database.execSQL(
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `recording_bookmarks` (
                         `bookmarkId` TEXT NOT NULL,
@@ -281,8 +429,92 @@ internal abstract class RecordingCatalogDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
-                database.execSQL(
+                db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_recording_bookmarks_sessionId` ON `recording_bookmarks` (`sessionId`)",
+                )
+            }
+        }
+
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transcripts` (
+                        `transcriptId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `segmentIndex` INTEGER NOT NULL,
+                        `languageTag` TEXT,
+                        `modelId` TEXT NOT NULL,
+                        `modelRevision` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `createdWallTimeMillis` INTEGER NOT NULL,
+                        `updatedWallTimeMillis` INTEGER NOT NULL,
+                        FOREIGN KEY(`sessionId`, `segmentIndex`)
+                            REFERENCES `audio_segments`(`sessionId`, `segmentIndex`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transcripts_sessionId_segmentIndex` " +
+                        "ON `transcripts` (`sessionId`, `segmentIndex`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transcript_revisions` (
+                        `revisionId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transcriptId` INTEGER NOT NULL,
+                        `revisionNumber` INTEGER NOT NULL,
+                        `languageTag` TEXT,
+                        `modelId` TEXT NOT NULL,
+                        `modelRevision` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `createdWallTimeMillis` INTEGER NOT NULL,
+                        FOREIGN KEY(`transcriptId`) REFERENCES `transcripts`(`transcriptId`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transcript_revisions_transcriptId` " +
+                        "ON `transcript_revisions` (`transcriptId`)",
+                )
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `transcript_fts` USING FTS4(`text` TEXT NOT NULL, content=`transcripts`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_transcript_fts_BEFORE_UPDATE`
+                    BEFORE UPDATE ON `transcripts` BEGIN
+                        DELETE FROM `transcript_fts` WHERE `docid` = OLD.`rowid`;
+                    END
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_transcript_fts_BEFORE_DELETE`
+                    BEFORE DELETE ON `transcripts` BEGIN
+                        DELETE FROM `transcript_fts` WHERE `docid` = OLD.`rowid`;
+                    END
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_transcript_fts_AFTER_UPDATE`
+                    AFTER UPDATE ON `transcripts` BEGIN
+                        INSERT INTO `transcript_fts`(`docid`, `text`)
+                        VALUES (NEW.`rowid`, NEW.`text`);
+                    END
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_transcript_fts_AFTER_INSERT`
+                    AFTER INSERT ON `transcripts` BEGIN
+                        INSERT INTO `transcript_fts`(`docid`, `text`)
+                        VALUES (NEW.`rowid`, NEW.`text`);
+                    END
+                    """.trimIndent(),
                 )
             }
         }

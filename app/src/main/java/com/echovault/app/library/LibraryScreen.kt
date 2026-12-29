@@ -119,7 +119,7 @@ internal fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val repository = remember(context, crypto) {
-        RecordingCatalogRepository(context).apply { setCrypto(crypto) }
+        RecordingCatalogRepository(context, crypto)
     }
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()

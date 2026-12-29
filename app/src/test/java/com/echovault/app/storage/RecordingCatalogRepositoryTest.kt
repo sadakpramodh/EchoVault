@@ -12,6 +12,76 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class RecordingCatalogRepositoryTest {
     @Test
+    fun transcriptWritesCreateRevisionHistoryAndSearchIndexEntries() {
+        val context = RuntimeEnvironment.getApplication()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            RecordingCatalogDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val sessionId = UUID.randomUUID().toString()
+            val started = 1_735_000_000_000L
+            database.catalogDao().upsertSession(
+                RecordingSessionEntity(
+                    sessionId = sessionId,
+                    startedWallTimeMillis = started,
+                    startedElapsedRealtimeNanos = 10_000_000_000L,
+                    timeZoneId = "UTC",
+                    state = PersistedSessionState.STOPPED,
+                    endedWallTimeMillis = started + 10_000,
+                ),
+            )
+            database.catalogDao().upsertSegment(
+                AudioSegmentEntity(
+                    sessionId = sessionId,
+                    segmentIndex = 1,
+                    audioFileRelativePath = "$sessionId/segment-000001.aac",
+                    sidecarRelativePath = "$sessionId/segment-000001.json",
+                    startWallTimeMillis = started,
+                    startElapsedRealtimeNanos = 10_000_000_000L,
+                    timeZoneId = "UTC",
+                    sampleCount = 160_000,
+                    sampleRateHz = 16_000,
+                    durationMillis = 10_000,
+                    byteCount = 32_000,
+                    sha256 = "a".repeat(64),
+                    state = SegmentFileState.FINALIZED,
+                ),
+            )
+            val repository = RecordingCatalogRepository(context, databaseOverride = database)
+
+            val initial = repository.saveTranscript(
+                sessionId = sessionId,
+                segmentIndex = 1,
+                languageTag = "te",
+                modelId = "indic-conformer",
+                modelRevision = "test-revision",
+                text = "నమస్కారం EchoVault",
+                createdWallTimeMillis = started + 10_001,
+            )
+            val corrected = repository.saveTranscript(
+                sessionId = sessionId,
+                segmentIndex = 1,
+                languageTag = "te",
+                modelId = "user-edit",
+                modelRevision = "manual",
+                text = "నమస్కారం EchoVault!",
+                createdWallTimeMillis = started + 10_002,
+            )
+
+            assertEquals(initial.transcriptId, corrected.transcriptId)
+            assertEquals(2, repository.transcriptRevisions(corrected.transcriptId).size)
+            assertEquals(
+                corrected,
+                repository.searchTranscripts("\"నమస్కారం\"").single(),
+            )
+            assertEquals(2, repository.transcriptRevisions(corrected.transcriptId).size)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun recreatesRoomCatalogAfterDatabaseDeletion() {
         val context = RuntimeEnvironment.getApplication()
         val sessionId = UUID.randomUUID().toString()
@@ -60,7 +130,7 @@ class RecordingCatalogRepositoryTest {
                 RecordingMetadataCodec.encode(segment),
             )
 
-            val originalRepository = RecordingCatalogRepository(context, database)
+            val originalRepository = RecordingCatalogRepository(context, databaseOverride = database)
             originalRepository.rebuildFromSidecars()
             val originalBookmark = originalRepository.addBookmark(
                 sessionId = sessionId,
@@ -95,7 +165,7 @@ class RecordingCatalogRepositoryTest {
                 databaseName,
             ).allowMainThreadQueries().build()
 
-            val rebuiltRepository = RecordingCatalogRepository(context, database)
+            val rebuiltRepository = RecordingCatalogRepository(context, databaseOverride = database)
             val rebuiltFromFiles = rebuiltRepository.rebuildFromSidecars()
 
             assertEquals(1, rebuiltFromFiles.sessions.size)
