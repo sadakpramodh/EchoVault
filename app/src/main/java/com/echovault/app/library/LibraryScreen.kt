@@ -1,0 +1,1012 @@
+package com.echovault.app.library
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.material3.rememberSliderState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.echovault.app.crypto.SessionCrypto
+import com.echovault.app.crypto.LocalKeyManager
+import com.echovault.app.export.ExportManager
+import com.echovault.app.export.ExportSourceGap
+import com.echovault.app.export.ExportSourceSegment
+import com.echovault.app.export.SafExportTarget
+import com.echovault.app.storage.AudioSegmentEntity
+import com.echovault.app.storage.RecordingBookmarkEntity
+import com.echovault.app.storage.RecordingCatalogRepository
+import com.echovault.app.storage.RecordingGapEntity
+import com.echovault.app.storage.RecordingSessionEntity
+import com.echovault.app.storage.SegmentKey
+import com.echovault.app.Waveform
+import com.echovault.app.WaveformGap
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class LibrarySession(
+    val session: RecordingSessionEntity,
+    val segments: List<AudioSegmentEntity>,
+    val gaps: List<RecordingGapEntity>,
+    val bookmarks: List<RecordingBookmarkEntity>,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@UnstableApi
+@Composable
+internal fun LibraryScreen(
+    crypto: SessionCrypto,
+    isCaptureActive: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val repository = remember(context, crypto) {
+        RecordingCatalogRepository(context).apply { setCrypto(crypto) }
+    }
+    val player = remember(context) { ExoPlayer.Builder(context).build() }
+    val scope = rememberCoroutineScope()
+    var entries by remember { mutableStateOf<List<LibrarySession>>(emptyList()) }
+    var selectedSessionId by remember { mutableStateOf<String?>(null) }
+    var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
+    var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loadedSessionId by remember { mutableStateOf<String?>(null) }
+    var waveformPeaks by remember { mutableStateOf<Map<SegmentKey, ByteArray>>(emptyMap()) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPositionMillis by remember { mutableStateOf(0L) }
+    var currentSegmentIndex by remember { mutableStateOf(0) }
+    var playbackSpeed by remember { mutableStateOf(1f) }
+    var seekPositionMillis by remember { mutableStateOf(0f) }
+    var seekInProgress by remember { mutableStateOf(false) }
+    var showDateRangePicker by remember { mutableStateOf(false) }
+    var encryptedExport by remember { mutableStateOf(false) }
+    var includeM4aCopy by remember { mutableStateOf(false) }
+    var pendingExportSegments by remember { mutableStateOf<List<ExportSourceSegment>?>(null) }
+    var pendingExportGaps by remember { mutableStateOf<List<ExportSourceGap>>(emptyList()) }
+    var pendingExportM4a by remember { mutableStateOf(false) }
+    val dateRangePickerState = rememberDateRangePickerState()
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val segments = pendingExportSegments
+        if (treeUri != null && segments != null) {
+            val encrypted = encryptedExport
+            val gaps = pendingExportGaps
+            val includeM4a = pendingExportM4a
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val envelope = if (encrypted) {
+                            LocalKeyManager(File(context.filesDir, "keys/recording-keyset.json"))
+                                .exportWrappedKeyEnvelope()
+                        } else {
+                            ByteArray(0)
+                        }
+                        ExportManager(
+                            target = SafExportTarget(context, treeUri),
+                            crypto = crypto,
+                            keyEnvelope = envelope,
+                            nowWallTimeMillis = System.currentTimeMillis(),
+                        ).export(segments, gaps, encrypted, includeM4a)
+                    }
+                    val m4aStatus = if (result.m4aCopyCount > 0) {
+                        " with ${result.m4aCopyCount} M4A copy/copies"
+                    } else {
+                        ""
+                    }
+                    error = "Verified ${result.segmentCount}-segment export$m4aStatus saved in " +
+                        "${result.folderName} · manifest SHA-256 ${result.manifestSha256}."
+                    pendingExportSegments = null
+                    pendingExportGaps = emptyList()
+                    pendingExportM4a = false
+                } catch (exception: Exception) {
+                    error = exception.message ?: "Export failed before verification completed."
+                }
+            }
+        } else {
+            pendingExportSegments = null
+            pendingExportGaps = emptyList()
+            pendingExportM4a = false
+        }
+    }
+
+    fun refresh() {
+        scope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    if (!isCaptureActive) repository.initialize()
+                    repository.sessions().map { session ->
+                        LibrarySession(
+                            session = session,
+                            segments = repository.segments(session.sessionId),
+                            gaps = repository.gaps(session.sessionId),
+                            bookmarks = repository.bookmarks(session.sessionId),
+                        )
+                    }
+                }
+                entries = loaded
+                if (selectedSessionId !in loaded.map { it.session.sessionId }) {
+                    selectedSessionId = loaded.firstOrNull()?.session?.sessionId
+                }
+                error = null
+            } catch (exception: Exception) {
+                error = exception.message ?: "The recording library could not be loaded."
+            }
+        }
+    }
+
+    LaunchedEffect(repository) {
+        refresh()
+    }
+
+    LaunchedEffect(selectedSessionId, entries, repository) {
+        val selectedEntry = entries.firstOrNull { it.session.sessionId == selectedSessionId }
+        if (selectedEntry == null) {
+            waveformPeaks = emptyMap()
+        } else {
+            try {
+                waveformPeaks = withContext(Dispatchers.IO) {
+                    selectedEntry.segments.mapNotNull { segment ->
+                        val key = SegmentKey(selectedEntry.session.sessionId, segment.segmentIndex)
+                        repository.waveformPeaks(segment)?.let { key to it }
+                    }.toMap()
+                }
+            } catch (exception: Exception) {
+                error = exception.message ?: "Waveform metadata could not be read."
+            }
+        }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            isPlaying = player.isPlaying
+            val position = player.currentPosition.coerceAtLeast(0)
+            currentPositionMillis = position
+            currentSegmentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+            if (!seekInProgress) seekPositionMillis = position.toFloat()
+            delay(500)
+        }
+    }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) isPlaying = false
+            }
+
+            override fun onPlayerError(playbackException: PlaybackException) {
+                error = playbackException.message ?: "Audio playback failed."
+                isPlaying = false
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    val selected = entries.firstOrNull { it.session.sessionId == selectedSessionId }
+    val sessionsDirectory = remember(context) { File(context.filesDir, "sessions") }
+    fun play(entry: LibrarySession, segmentIndex: Int, positionMillis: Long = 0L) {
+        try {
+            if (entry.segments.isEmpty()) throw IllegalStateException("This session has no saved audio.")
+            val dataSourceFactory = DecryptingDataSource.Factory(sessionsDirectory, crypto)
+            val mediaSources = entry.segments.map { segment ->
+                val audioFile = File(sessionsDirectory, segment.audioFileRelativePath)
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(audioFile))
+                    .setMimeType(MimeTypes.AUDIO_AAC)
+                    .build()
+                ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+            }
+            loadedSessionId = entry.session.sessionId
+            player.setMediaSources(mediaSources)
+            player.prepare()
+            player.seekTo(segmentIndex.coerceIn(entry.segments.indices), positionMillis.coerceAtLeast(0))
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(playbackSpeed)
+            player.play()
+            error = null
+        } catch (exception: Exception) {
+            error = exception.message ?: "Audio playback could not start."
+        }
+    }
+
+    fun delete(keys: List<SegmentKey>) {
+        pendingDelete = null
+        player.pause()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.deleteSegments(keys.toSet()) }
+                selectedSegments = emptySet()
+                if (keys.any { it.sessionId == loadedSessionId }) {
+                    player.stop()
+                    loadedSessionId = null
+                }
+                refresh()
+            } catch (exception: Exception) {
+                error = exception.message ?: "Selected audio could not be deleted."
+            }
+        }
+    }
+
+    fun requestExport(keys: List<SegmentKey>) {
+        val selectedKeys = keys.toSet()
+        val selectedEntries = entries.mapNotNull { entry ->
+            val segments = entry.segments.filter {
+                SegmentKey(entry.session.sessionId, it.segmentIndex) in selectedKeys
+            }
+            if (segments.isEmpty()) null else entry to segments
+        }
+        if (selectedEntries.isEmpty()) {
+            error = "No audio segments were selected for export."
+            return
+        }
+        val exportSegments = selectedEntries.flatMap { (entry, segments) ->
+            segments.map { segment ->
+                ExportSourceSegment(
+                    sessionId = entry.session.sessionId,
+                    segmentIndex = segment.segmentIndex,
+                    sourceFile = File(sessionsDirectory, segment.audioFileRelativePath),
+                    sessionStartedWallTimeMillis = entry.session.startedWallTimeMillis,
+                    sessionStartedElapsedRealtimeNanos = entry.session.startedElapsedRealtimeNanos,
+                    startWallTimeMillis = segment.startWallTimeMillis,
+                    startElapsedRealtimeNanos = segment.startElapsedRealtimeNanos,
+                    timeZoneId = segment.timeZoneId,
+                    sampleCount = segment.sampleCount,
+                    sampleRateHz = segment.sampleRateHz,
+                    durationMillis = segment.durationMillis,
+                    expectedSourceSha256 = segment.sha256,
+                )
+            }
+        }
+        val selectedGaps = selectedEntries.flatMap { (entry, segments) ->
+            val first = segments.minOf(AudioSegmentEntity::startElapsedRealtimeNanos)
+            val last = segments.maxOf {
+                it.startElapsedRealtimeNanos + it.durationMillis * NANOS_PER_MILLISECOND
+            }
+            entry.gaps.filter { gap ->
+                gap.startElapsedRealtimeNanos <= last &&
+                    (gap.endElapsedRealtimeNanos ?: gap.startElapsedRealtimeNanos) >= first
+            }.map { gap ->
+                val wallOffset = gap.startElapsedRealtimeNanos -
+                    entry.session.startedElapsedRealtimeNanos
+                val endWallTime = gap.endElapsedRealtimeNanos?.let {
+                    entry.session.startedWallTimeMillis +
+                        (it - entry.session.startedElapsedRealtimeNanos) / NANOS_PER_MILLISECOND
+                }
+                ExportSourceGap(
+                    sessionId = gap.sessionId,
+                    startElapsedRealtimeNanos = gap.startElapsedRealtimeNanos,
+                    startWallTimeMillis = entry.session.startedWallTimeMillis +
+                        wallOffset / NANOS_PER_MILLISECOND,
+                    endElapsedRealtimeNanos = gap.endElapsedRealtimeNanos,
+                    endWallTimeMillis = endWallTime,
+                    reason = gap.reason.name,
+                    detectedBy = gap.detectedBy,
+                    recovered = gap.recovered,
+                )
+            }
+        }
+        pendingExportSegments = exportSegments
+        pendingExportGaps = selectedGaps
+        pendingExportM4a = includeM4aCopy && !encryptedExport
+        folderPicker.launch(null)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.semantics {
+                    contentDescription = "Back to recorder"
+                }) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Audio library", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Your encrypted local archive",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { refresh() }, modifier = Modifier.semantics {
+                    contentDescription = "Refresh library"
+                }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null)
+                }
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Text(
+                        "Exports are user-initiated and verified before they are reported as complete.",
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            if (entries.isEmpty() && error == null) {
+                EmptyLibraryCard(onBack = onBack)
+            } else if (entries.isNotEmpty()) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Export format", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !encryptedExport,
+                                onClick = { encryptedExport = false },
+                                label = { Text("Decrypted AAC") },
+                            )
+                            FilterChip(
+                                selected = encryptedExport,
+                                onClick = {
+                                    encryptedExport = true
+                                    includeM4aCopy = false
+                                },
+                                label = { Text("Encrypted bundle") },
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = includeM4aCopy,
+                                enabled = !encryptedExport,
+                                onCheckedChange = { includeM4aCopy = it },
+                            )
+                            Text(
+                                "Also include plaintext .m4a copies (decrypted exports only)",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+            error?.let {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                    Text(
+                        it,
+                        modifier = Modifier.padding(14.dp),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
+            if (selected != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Selected session · ${formatDateTime(selected.session.startedWallTimeMillis, selected.session.timeZoneId)}",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text("${selected.segments.size} segment(s) · ${selected.gaps.size} gap(s)")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = selected.segments.isNotEmpty(),
+                                onClick = { play(selected, 0) },
+                            ) { Text("Play session") }
+                            Button(
+                                enabled = player.currentMediaItemIndex in selected.segments.indices &&
+                                    loadedSessionId == selected.session.sessionId,
+                                onClick = {
+                                    if (isPlaying) player.pause() else player.play()
+                                },
+                            ) { Text(if (isPlaying) "Pause" else "Resume") }
+                            TextButton(
+                                enabled = selectedSegments.isNotEmpty(),
+                                onClick = { pendingDelete = selectedSegments.toList() },
+                            ) { Text("Delete selected (${selectedSegments.size})") }
+                        }
+                        TextButton(
+                            enabled = selected.segments.isNotEmpty(),
+                            onClick = {
+                                requestExport(
+                                    selected.segments.map {
+                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                    },
+                                )
+                            },
+                        ) { Text("Export this session") }
+                        if (loadedSessionId == selected.session.sessionId && selected.segments.isNotEmpty()) {
+                            val activeSegment = selected.segments.getOrNull(currentSegmentIndex)
+                            val duration = activeSegment?.durationMillis?.coerceAtLeast(1L) ?: 1L
+                            val activeKey = activeSegment?.let {
+                                SegmentKey(selected.session.sessionId, it.segmentIndex)
+                            }
+                            val activePeaks = activeKey?.let(waveformPeaks::get) ?: byteArrayOf()
+                            val amplitudes = activePeaks.map { it.toInt() and 0xff }
+                            Text(
+                                "Playing ${activeSegment?.let { formatDateTime(it.startWallTimeMillis, it.timeZoneId) } ?: "audio"} · " +
+                                    "${formatPosition(currentPositionMillis)} / ${formatPosition(duration)}",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Waveform(
+                                amplitudes = amplitudes,
+                                progress = (seekPositionMillis / duration).coerceIn(0f, 1f),
+                                gaps = activeSegment?.let { waveformGaps(it, selected.gaps) }.orEmpty(),
+                                placeholder = amplitudes.isEmpty(),
+                                onSeek = if (activeSegment != null && amplitudes.isNotEmpty()) {
+                                    { fraction ->
+                                        val seekMillis = (fraction * duration).toLong()
+                                        seekPositionMillis = seekMillis.toFloat()
+                                        player.seekTo(currentSegmentIndex, seekMillis)
+                                    }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Seekable playback waveform. Known gaps are shaded."
+                                },
+                            )
+                            if (amplitudes.isEmpty()) {
+                                Text(
+                                    "No waveform was saved for this older recording. Use the seek control below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            key(selected.session.sessionId, activeSegment?.segmentIndex, duration) {
+                                val sliderState = rememberSliderState(
+                                    value = seekPositionMillis.coerceIn(0f, duration.toFloat()),
+                                    trackRange = 0f..duration.toFloat(),
+                                )
+                                LaunchedEffect(sliderState, seekPositionMillis, seekInProgress) {
+                                    if (!seekInProgress) {
+                                        sliderState.value = seekPositionMillis.coerceIn(0f, duration.toFloat())
+                                    }
+                                }
+                                Slider(
+                                    state = sliderState,
+                                    onValueChange = {
+                                        seekInProgress = true
+                                        seekPositionMillis = it
+                                        sliderState.value = it
+                                    },
+                                    onValueChangeFinished = {
+                                        player.seekTo(currentSegmentIndex, sliderState.value.toLong())
+                                        seekInProgress = false
+                                    },
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    playbackSpeed = if (playbackSpeed == 1f) 1.5f else 1f
+                                    player.playbackParameters =
+                                        androidx.media3.common.PlaybackParameters(playbackSpeed)
+                                },
+                            ) { Text("Speed ${playbackSpeed}x") }
+                            Button(
+                                onClick = {
+                                    val index = player.currentMediaItemIndex
+                                    if (index in selected.segments.indices) {
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    repository.addBookmark(
+                                                        selected.session.sessionId,
+                                                        selected.segments[index].segmentIndex,
+                                                        currentPositionMillis.coerceAtMost(
+                                                            selected.segments[index].durationMillis,
+                                                        ),
+                                                        System.currentTimeMillis(),
+                                                    )
+                                                }
+                                                refresh()
+                                            } catch (exception: Exception) {
+                                                error = exception.message ?: "Bookmark could not be saved."
+                                            }
+                                        }
+                                    }
+                                },
+                            ) { Text("Bookmark this position") }
+                        }
+
+                        if (selected.segments.isEmpty()) {
+                            Text("No saved audio segments.")
+                        }
+                        selected.segments.groupBy { hourLabel(it.startWallTimeMillis, it.timeZoneId) }
+                            .toSortedMap()
+                            .forEach { (hour, segments) ->
+                                Text(hour, style = MaterialTheme.typography.titleSmall)
+                                segments.forEach { segment ->
+                                    key(segment.segmentIndex) {
+                                        val segmentKey = SegmentKey(selected.session.sessionId, segment.segmentIndex)
+                                        val dismissState = rememberSwipeToDismissBoxState()
+                                        LaunchedEffect(dismissState.currentValue) {
+                                            if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                                                pendingDelete = listOf(segmentKey)
+                                                dismissState.reset()
+                                            }
+                                        }
+                                        SwipeToDismissBox(
+                                            state = dismissState,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                            enableDismissFromStartToEnd = false,
+                                            enableDismissFromEndToStart = true,
+                                            backgroundContent = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            MaterialTheme.colorScheme.errorContainer,
+                                                            RoundedCornerShape(20.dp),
+                                                        )
+                                                        .padding(horizontal = 18.dp),
+                                                    contentAlignment = Alignment.CenterEnd,
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(Icons.Outlined.Delete, contentDescription = null)
+                                                        Text("Review delete", modifier = Modifier.padding(start = 8.dp))
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Card(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                colors = CardDefaults.cardColors(
+                                                    containerColor = MaterialTheme.colorScheme.surface,
+                                                ),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Checkbox(
+                                                        checked = segmentKey in selectedSegments,
+                                                        onCheckedChange = { checked ->
+                                                            selectedSegments = if (checked) {
+                                                                selectedSegments + segmentKey
+                                                            } else {
+                                                                selectedSegments - segmentKey
+                                                            }
+                                                        },
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                                        Text(
+                                                            formatDateTime(segment.startWallTimeMillis, segment.timeZoneId),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                        )
+                                                        Text(
+                                                            "${formatPosition(segment.durationMillis)} · " +
+                                                                "${segment.state.name.lowercase()} · ${segment.byteCount} bytes",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                        val preview = waveformPeaks[segmentKey]
+                                                        Waveform(
+                                                            amplitudes = preview?.map { it.toInt() and 0xff }.orEmpty(),
+                                                            placeholder = preview == null,
+                                                            height = 34.dp,
+                                                            modifier = Modifier.padding(top = 4.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            play(selected, selected.segments.indexOf(segment))
+                                                        },
+                                                        modifier = Modifier.semantics {
+                                                            contentDescription = "Play segment ${segment.segmentIndex}"
+                                                        },
+                                                    ) {
+                                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                                                    }
+                                                    IconButton(
+                                                        onClick = { pendingDelete = listOf(segmentKey) },
+                                                        modifier = Modifier.semantics {
+                                                            contentDescription = "Review deletion of segment ${segment.segmentIndex}"
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.Delete,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        if (selected.gaps.isNotEmpty()) {
+                            Text("Coverage interruptions", style = MaterialTheme.typography.titleSmall)
+                            selected.gaps.forEach { gap ->
+                                val wallTime = selected.session.startedWallTimeMillis +
+                                    (gap.startElapsedRealtimeNanos -
+                                        selected.session.startedElapsedRealtimeNanos) / NANOS_PER_MILLISECOND
+                                val duration = gap.endElapsedRealtimeNanos?.let {
+                                    formatPosition(
+                                        (it - gap.startElapsedRealtimeNanos)
+                                            .coerceAtLeast(0) / NANOS_PER_MILLISECOND,
+                                    )
+                                } ?: "ongoing"
+                                Text(
+                                    "${formatDateTime(wallTime, selected.session.timeZoneId)} · " +
+                                        "${gap.reason.name.lowercase()} · $duration",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        if (selected.bookmarks.isNotEmpty()) {
+                            Text("Bookmarks", style = MaterialTheme.typography.titleSmall)
+                            selected.bookmarks.forEach { bookmark ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            val index = selected.segments.indexOfFirst {
+                                                it.segmentIndex == bookmark.segmentIndex
+                                            }
+                                            if (index >= 0) play(selected, index, bookmark.positionMillis)
+                                        },
+                                    ) {
+                                        Text(
+                                            bookmark.label ?: "${formatPosition(bookmark.positionMillis)} · " +
+                                                formatDateTime(bookmark.createdWallTimeMillis, selected.session.timeZoneId),
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        repository.deleteBookmark(bookmark)
+                                                    }
+                                                    refresh()
+                                                } catch (exception: Exception) {
+                                                    error = exception.message ?: "Bookmark could not be deleted."
+                                                }
+                                            }
+                                        },
+                                    ) { Text("Remove") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (entries.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Days", style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { showDateRangePicker = true }) {
+                        Text("Delete date range")
+                    }
+                }
+                val dayGroups = entries.groupBy { dayLabel(it.session) }.toSortedMap(compareByDescending { it })
+                dayGroups.forEach { (day, daySessions) ->
+                    val dayKeys = daySessions.flatMap { entry ->
+                        entry.segments.map { SegmentKey(entry.session.sessionId, it.segmentIndex) }
+                    }
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(day, style = MaterialTheme.typography.titleMedium)
+                                Row {
+                                    TextButton(
+                                        enabled = dayKeys.isNotEmpty(),
+                                        onClick = { requestExport(dayKeys) },
+                                    ) { Text("Export day") }
+                                    TextButton(
+                                        enabled = dayKeys.isNotEmpty(),
+                                        onClick = { pendingDelete = dayKeys },
+                                    ) { Text("Delete day") }
+                                }
+                            }
+                            daySessions.forEach { entry ->
+                                TextButton(
+                                    onClick = {
+                                        selectedSessionId = entry.session.sessionId
+                                        selectedSegments = emptySet()
+                                    },
+                                ) {
+                                    Text(
+                                        "${formatDateTime(entry.session.startedWallTimeMillis, entry.session.timeZoneId)} · " +
+                                            "${entry.segments.size} segment(s) · ${entry.session.state.name.lowercase()}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    pendingDelete?.let { keys ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete ${keys.size} audio segment(s)?") },
+            text = {
+                Text(
+                    "This permanently removes the selected local audio, its metadata, and its bookmarks. " +
+                        "These recordings have not been exported by EchoVault.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { delete(keys) }) { Text("Delete permanently") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
+    }
+    if (showDateRangePicker) {
+        DatePickerDialog(
+            onDismissRequest = { showDateRangePicker = false },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        enabled = dateRangePickerState.selectedStartDateMillis != null &&
+                            dateRangePickerState.selectedEndDateMillis != null,
+                        onClick = {
+                            val startDate = dateRangePickerState.selectedStartDateMillis
+                                ?.let(::utcDateFromMillis)
+                            val endDate = dateRangePickerState.selectedEndDateMillis
+                                ?.let(::utcDateFromMillis)
+                            if (startDate != null && endDate != null) {
+                                val first = minOf(startDate, endDate)
+                                val last = maxOf(startDate, endDate)
+                                val keys = entries.flatMap { entry ->
+                                    entry.segments.filter { segment ->
+                                        val localDate = Instant.ofEpochMilli(segment.startWallTimeMillis)
+                                            .atZone(ZoneId.of(segment.timeZoneId))
+                                            .toLocalDate()
+                                        !localDate.isBefore(first) && !localDate.isAfter(last)
+                                    }.map { SegmentKey(entry.session.sessionId, it.segmentIndex) }
+                                }
+                                showDateRangePicker = false
+                                requestExport(keys)
+                            }
+                        },
+                    ) { Text("Export range") }
+                    TextButton(
+                        enabled = dateRangePickerState.selectedStartDateMillis != null &&
+                            dateRangePickerState.selectedEndDateMillis != null,
+                        onClick = {
+                        val startDate = dateRangePickerState.selectedStartDateMillis
+                            ?.let(::utcDateFromMillis)
+                        val endDate = dateRangePickerState.selectedEndDateMillis
+                            ?.let(::utcDateFromMillis)
+                        if (startDate != null && endDate != null) {
+                            val first = minOf(startDate, endDate)
+                            val last = maxOf(startDate, endDate)
+                            val keys = entries.flatMap { entry ->
+                                entry.segments.filter { segment ->
+                                    val localDate = Instant.ofEpochMilli(segment.startWallTimeMillis)
+                                        .atZone(ZoneId.of(segment.timeZoneId))
+                                        .toLocalDate()
+                                    !localDate.isBefore(first) && !localDate.isAfter(last)
+                                }.map { SegmentKey(entry.session.sessionId, it.segmentIndex) }
+                            }
+                            showDateRangePicker = false
+                            if (keys.isEmpty()) {
+                                error = "No audio segments were recorded in that date range."
+                            } else {
+                                pendingDelete = keys
+                            }
+                        }
+                        },
+                    ) { Text("Review deletion") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDateRangePicker = false }) { Text("Cancel") }
+            },
+        ) {
+            DateRangePicker(state = dateRangePickerState)
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibraryCard(onBack: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Icon(
+                    Icons.Outlined.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(18.dp),
+                )
+            }
+            Text("Your archive starts here", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Choose Start on the recorder when you are ready. Recordings stay on this device until you export them.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            FilledTonalButton(onClick = onBack) {
+                Icon(Icons.Outlined.GraphicEq, contentDescription = null)
+                Text("Go to recorder", modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+private fun dayLabel(session: RecordingSessionEntity): String =
+    Instant.ofEpochMilli(session.startedWallTimeMillis)
+        .atZone(ZoneId.of(session.timeZoneId))
+        .toLocalDate()
+        .toString()
+
+private fun hourLabel(wallTimeMillis: Long, timeZoneId: String): String =
+    formatDateTime(wallTimeMillis, timeZoneId, DateTimeFormatter.ofPattern("HH:00"))
+
+private fun formatDateTime(
+    wallTimeMillis: Long,
+    timeZoneId: String,
+    formatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+): String = runCatching {
+    Instant.ofEpochMilli(wallTimeMillis).atZone(ZoneId.of(timeZoneId)).format(formatter)
+}.getOrElse { "Unknown time" }
+
+private fun formatPosition(positionMillis: Long): String {
+    val totalSeconds = positionMillis.coerceAtLeast(0) / 1_000
+    return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun utcDateFromMillis(millis: Long): LocalDate =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.of("UTC")).toLocalDate()
+
+private fun waveformGaps(
+    segment: AudioSegmentEntity,
+    gaps: List<RecordingGapEntity>,
+): List<WaveformGap> {
+    val segmentStart = segment.startElapsedRealtimeNanos
+    val segmentDurationNanos = segment.durationMillis * NANOS_PER_MILLISECOND
+    if (segmentDurationNanos <= 0L) return emptyList()
+    val segmentEnd = segmentStart + segmentDurationNanos
+    return gaps.mapNotNull { gap ->
+        val gapStart = maxOf(gap.startElapsedRealtimeNanos, segmentStart)
+        val gapEnd = minOf(gap.endElapsedRealtimeNanos ?: segmentEnd, segmentEnd)
+        if (gapEnd <= gapStart) {
+            null
+        } else {
+            WaveformGap(
+                startFraction = (gapStart - segmentStart).toFloat() / segmentDurationNanos,
+                endFraction = (gapEnd - segmentStart).toFloat() / segmentDurationNanos,
+            )
+        }
+    }
+}
+
+private const val NANOS_PER_MILLISECOND = 1_000_000L

@@ -1,0 +1,536 @@
+package com.echovault.app
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Security
+import com.echovault.app.capture.CaptureSnapshot
+import com.echovault.app.capture.CaptureState
+import com.echovault.app.security.AppLockManager
+import java.util.Locale
+
+@Composable
+internal fun ConsentScreen(onAccept: () -> Unit) {
+    var acknowledged by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Icon(
+                Icons.Outlined.GraphicEq,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 20.dp).height(44.dp),
+            )
+            Text("Your audio stays yours.", style = MaterialTheme.typography.headlineLarge)
+            Text(
+                "A few things to know before setting up EchoVault.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ConsentPrincipleCard(
+                icon = { Icon(Icons.Outlined.Mic, contentDescription = null) },
+                title = "You control recording",
+                body = "EchoVault records only after you tap Start. Android shows a microphone indicator and an ongoing notification.",
+            )
+            ConsentPrincipleCard(
+                icon = { Icon(Icons.Outlined.Security, contentDescription = null) },
+                title = "Local and encrypted",
+                body = "Audio stays in app-private files. Capture does not require internet, an AI service, or a subscription. Silence is preserved.",
+            )
+            ConsentPrincipleCard(
+                icon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                title = "Protect your recovery passphrase",
+                body = "EchoVault does not store it. Losing it can make an encrypted export unrecoverable; keep another copy of important recordings.",
+            )
+            ConsentPrincipleCard(
+                icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                title = "Recording others",
+                body = "You are responsible for obtaining any consent required before recording other people and for following local law.",
+            )
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                    Text("I understand how EchoVault records and protects audio.")
+                }
+            }
+            Button(
+                onClick = onAccept,
+                enabled = acknowledged,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text("Continue") }
+        }
+    }
+}
+
+@Composable
+private fun ConsentPrincipleCard(
+    icon: @Composable () -> Unit,
+    title: String,
+    body: String,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.large,
+            ) {
+                androidx.compose.foundation.layout.Box(Modifier.padding(10.dp)) {
+                    icon()
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AppLockScreen(
+    error: String?,
+    canUseDeviceAuthentication: Boolean,
+    onUnlockWithPin: (CharArray) -> Unit,
+    onDeviceAuthentication: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    Surface(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                Icons.Outlined.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.height(48.dp),
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Welcome back", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                "Unlock EchoVault with your app PIN or this device's biometric/credential.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            if (canUseDeviceAuthentication) {
+                OutlinedButton(
+                    onClick = onDeviceAuthentication,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                ) {
+                    Text("Use device authentication")
+                }
+            }
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { value ->
+                    if (value.length <= 12 && value.all(Char::isDigit)) pin = value
+                },
+                label = { Text("App PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                enabled = pin.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                onClick = {
+                    onUnlockWithPin(pin.toCharArray())
+                    pin = ""
+                },
+            ) { Text("Unlock with PIN") }
+        }
+    }
+}
+
+@Composable
+internal fun PinSetupScreen(
+    existingPin: Boolean,
+    error: String?,
+    onSave: (CharArray, CharArray) -> Boolean,
+    onCancel: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    Surface(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text(
+                if (existingPin) "Change app PIN" else "Set up app lock",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            Text(
+                "Choose 6–12 digits. The PIN is stored only as a salted, memory-hard verifier.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { if (it.length <= 12 && it.all(Char::isDigit)) pin = it },
+                label = { Text("New app PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = confirmation,
+                onValueChange = { if (it.length <= 12 && it.all(Char::isDigit)) confirmation = it },
+                label = { Text("Confirm app PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    enabled = pin.isNotEmpty() && confirmation.isNotEmpty(),
+                    onClick = {
+                        val saved = onSave(pin.toCharArray(), confirmation.toCharArray())
+                        if (saved) {
+                            pin = ""
+                            confirmation = ""
+                        }
+                    },
+                ) { Text("Save PIN") }
+                TextButton(onClick = onCancel) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DiagnosticsScreen(
+    snapshot: CaptureSnapshot,
+    keysetExists: Boolean,
+    appLockEnabled: Boolean,
+    onBack: () -> Unit,
+    onOpenBatteryGuide: () -> Unit,
+    onConfigurePin: () -> Unit,
+    onDisableLock: () -> Unit,
+) {
+    val context = LocalContext.current
+    val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    var confirmDisable by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.semantics {
+                    contentDescription = "Back to recorder"
+                }) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Diagnostics", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Device and capture health, without recording content",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text(
+                        "No audio, transcript, recording name, or recording timestamp is included here.",
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("System", style = MaterialTheme.typography.titleMedium)
+                DiagnosticLine("App version", "0.1.0 · engineering build")
+                DiagnosticLine("Android", "API ${Build.VERSION.SDK_INT} · ${Build.VERSION.RELEASE}")
+                DiagnosticLine("Device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                DiagnosticLine("Capture service", snapshot.state.name.lowercase().replace('_', ' '))
+                DiagnosticLine("Available app storage", formatBytes(context.filesDir.usableSpace))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Permissions and protection", style = MaterialTheme.typography.titleMedium)
+                DiagnosticLine("Microphone", permissionState(context, Manifest.permission.RECORD_AUDIO))
+                DiagnosticLine(
+                    "Notifications",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        permissionState(context, Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        "Not required on this Android version"
+                    },
+                )
+                DiagnosticLine("Optional phone state", permissionState(context, Manifest.permission.READ_PHONE_STATE))
+                DiagnosticLine("Recovery key", if (keysetExists) "Present" else "Not set up")
+                DiagnosticLine(
+                    "App lock",
+                    if (appLockEnabled) "Enabled · PIN and device authentication" else "Disabled",
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Background behavior", style = MaterialTheme.typography.titleMedium)
+                DiagnosticLine(
+                    "Battery optimization",
+                    if (!powerManager.isIgnoringBatteryOptimizations(context.packageName)) {
+                        "May restrict long-running capture"
+                    } else {
+                        "Not restricting EchoVault"
+                    },
+                )
+                OutlinedButton(onClick = onOpenBatteryGuide, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("OEM battery checklist")
+                }
+            }
+            if (appLockEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = onConfigurePin) { Text("Change app PIN") }
+                    TextButton(onClick = { confirmDisable = true }) { Text("Remove app lock") }
+                }
+            } else {
+                TextButton(onClick = onConfigurePin) { Text("Set up app lock") }
+            }
+            if (snapshot.state == CaptureState.FAILED || snapshot.state == CaptureState.INTERRUPTED) {
+                snapshot.detail?.let { Text("Capture detail: $it") }
+            }
+        }
+    }
+    if (confirmDisable) {
+        AlertDialog(
+            onDismissRequest = { confirmDisable = false },
+            title = { Text("Remove app lock?") },
+            text = { Text("EchoVault will no longer require a PIN or device authentication when reopened.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDisable = false
+                        onDisableLock()
+                    },
+                ) { Text("Remove lock") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisable = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun BatteryGuideScreen(onBack: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.semantics {
+                    contentDescription = "Back to diagnostics"
+                }) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null)
+                }
+                Column {
+                    Text("Capture checklist", style = MaterialTheme.typography.headlineSmall)
+                    Text("Before a long recording", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                    Text(
+                        "Battery settings vary by device. EchoVault never changes them automatically.",
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Text(
+                "Android and device manufacturers can stop background work to save power. " +
+                    "These checks can improve reliability, but cannot guarantee uninterrupted capture.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            BatteryStep("01", "Allow microphone and notifications", "Use Android app settings to grant the permissions needed for visible capture.")
+            BatteryStep("02", "Review battery limits", "If available, choose Unrestricted or Don't optimize for EchoVault.")
+            BatteryStep("03", "Check device-specific controls", "Some manufacturers offer background activity or auto-start settings.")
+            BatteryStep("04", "Keep the capture notice visible", "The ongoing Android notification indicates that recording is active.")
+            BatteryStep("05", "Test before relying on it", "Make a short user-started recording with the screen off, then inspect Diagnostics for gaps.")
+            Text(
+                "Battery exemptions can increase power use. Android may still stop capture; review the recorder for interruptions.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLine(label: String, value: String) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(start = 16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BatteryStep(number: String, title: String, body: String) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                number,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private fun permissionState(context: Context, permission: String): String =
+    if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) {
+        "Granted"
+    } else {
+        "Not granted"
+    }
+
+private fun formatBytes(bytes: Long): String {
+    val gibibyte = 1024.0 * 1024 * 1024
+    val mebibyte = 1024.0 * 1024
+    return if (bytes >= gibibyte) {
+        String.format(Locale.getDefault(), "%.1f GiB", bytes / gibibyte)
+    } else {
+        String.format(Locale.getDefault(), "%.0f MiB", bytes / mebibyte)
+    }
+}

@@ -1,0 +1,258 @@
+package com.echovault.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.echovault.app.capture.CaptureSnapshot
+import com.echovault.app.crypto.SessionCrypto
+import com.echovault.app.library.LibraryScreen
+import kotlinx.coroutines.launch
+
+@UnstableApi
+@Composable
+internal fun EchoVaultNavigation(
+    snapshot: CaptureSnapshot,
+    crypto: SessionCrypto?,
+    keysetExists: Boolean,
+    keyReady: Boolean,
+    recoveryPassphrase: String,
+    recoveryPassphraseConfirmation: String,
+    keyError: String?,
+    pinSetupError: String?,
+    appLockEnabled: Boolean,
+    pinExists: Boolean,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onPassphraseChanged: (String) -> Unit,
+    onPassphraseConfirmationChanged: (String) -> Unit,
+    onKeyAction: () -> Unit,
+    onSavePin: (CharArray, CharArray) -> Boolean,
+    onClearPinError: () -> Unit,
+    onDisableLock: () -> Unit,
+    onLibraryBlocked: () -> Unit,
+) {
+    val navController = rememberNavController()
+    val motionEnabled = rememberSystemMotionEnabled()
+    val transitionMillis = if (motionEnabled) NAV_TRANSITION_MILLIS else 0
+    NavHost(
+        navController = navController,
+        startDestination = HOME_ROUTE,
+        enterTransition = {
+            fadeIn(tween(transitionMillis)) +
+                slideInHorizontally(tween(transitionMillis)) { it / 12 }
+        },
+        exitTransition = {
+            fadeOut(tween(transitionMillis)) +
+                slideOutHorizontally(tween(transitionMillis)) { -it / 12 }
+        },
+        popEnterTransition = {
+            fadeIn(tween(transitionMillis)) +
+                slideInHorizontally(tween(transitionMillis)) { -it / 12 }
+        },
+        popExitTransition = {
+            fadeOut(tween(transitionMillis)) +
+                slideOutHorizontally(tween(transitionMillis)) { it / 12 }
+        },
+    ) {
+        composable(HOME_ROUTE) {
+            MainShell(
+                snapshot = snapshot,
+                crypto = crypto,
+                motionEnabled = motionEnabled,
+                keysetExists = keysetExists,
+                keyReady = keyReady,
+                recoveryPassphrase = recoveryPassphrase,
+                recoveryPassphraseConfirmation = recoveryPassphraseConfirmation,
+                keyError = keyError,
+                onStart = onStart,
+                onPause = onPause,
+                onResume = onResume,
+                onStop = onStop,
+                onPassphraseChanged = onPassphraseChanged,
+                onPassphraseConfirmationChanged = onPassphraseConfirmationChanged,
+                onKeyAction = onKeyAction,
+                onOpenDiagnostics = { navController.navigate(DIAGNOSTICS_ROUTE) },
+                onLibraryBlocked = onLibraryBlocked,
+            )
+        }
+        composable(DIAGNOSTICS_ROUTE) {
+            DiagnosticsScreen(
+                snapshot = snapshot,
+                keysetExists = keysetExists,
+                appLockEnabled = appLockEnabled,
+                onBack = { navController.popBackStack() },
+                onOpenBatteryGuide = { navController.navigate(BATTERY_ROUTE) },
+                onConfigurePin = {
+                    onClearPinError()
+                    navController.navigate(PIN_ROUTE)
+                },
+                onDisableLock = onDisableLock,
+            )
+        }
+        composable(BATTERY_ROUTE) {
+            BatteryGuideScreen(onBack = { navController.popBackStack() })
+        }
+        composable(PIN_ROUTE) {
+            PinSetupScreen(
+                existingPin = pinExists,
+                error = pinSetupError,
+                onSave = { pin, confirmation ->
+                    val saved = onSavePin(pin, confirmation)
+                    if (saved) navController.popBackStack()
+                    saved
+                },
+                onCancel = {
+                    onClearPinError()
+                    navController.popBackStack()
+                },
+            )
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun MainShell(
+    snapshot: CaptureSnapshot,
+    crypto: SessionCrypto?,
+    motionEnabled: Boolean,
+    keysetExists: Boolean,
+    keyReady: Boolean,
+    recoveryPassphrase: String,
+    recoveryPassphraseConfirmation: String,
+    keyError: String?,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onPassphraseChanged: (String) -> Unit,
+    onPassphraseConfirmationChanged: (String) -> Unit,
+    onKeyAction: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onLibraryBlocked: () -> Unit,
+) {
+    val pagerState = rememberPagerState(pageCount = { TOP_LEVEL_PAGES })
+    val scope = rememberCoroutineScope()
+    val activePage = pagerState.currentPage
+    fun moveToPage(page: Int) {
+        scope.launch {
+            if (motionEnabled) pagerState.animateScrollToPage(page) else pagerState.scrollToPage(page)
+        }
+    }
+    BackHandler(enabled = activePage == LIBRARY_PAGE) {
+        moveToPage(RECORD_PAGE)
+    }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = activePage == RECORD_PAGE,
+                    onClick = { moveToPage(RECORD_PAGE) },
+                    icon = { androidx.compose.material3.Icon(Icons.Outlined.GraphicEq, contentDescription = null) },
+                    label = { Text("Record") },
+                )
+                NavigationBarItem(
+                    selected = activePage == LIBRARY_PAGE,
+                    onClick = {
+                        if (keyReady) {
+                            moveToPage(LIBRARY_PAGE)
+                        } else {
+                            onLibraryBlocked()
+                        }
+                    },
+                    icon = { androidx.compose.material3.Icon(Icons.Outlined.LibraryMusic, contentDescription = null) },
+                    label = { Text("Library") },
+                )
+            }
+        },
+    ) { contentPadding ->
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(contentPadding),
+            key = { it },
+        ) { page ->
+            when (page) {
+                RECORD_PAGE -> RecorderScreen(
+                    snapshot = snapshot,
+                    onStart = onStart,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onStop = onStop,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    keysetExists = keysetExists,
+                    keyReady = keyReady,
+                    recoveryPassphrase = recoveryPassphrase,
+                    recoveryPassphraseConfirmation = recoveryPassphraseConfirmation,
+                    keyError = keyError,
+                    onPassphraseChanged = onPassphraseChanged,
+                    onPassphraseConfirmationChanged = onPassphraseConfirmationChanged,
+                    onKeyAction = onKeyAction,
+                )
+                LIBRARY_PAGE -> if (keyReady && crypto != null) {
+                    LibraryScreen(
+                        crypto = crypto,
+                        isCaptureActive = snapshot.state == com.echovault.app.capture.CaptureState.RECORDING,
+                        onBack = { moveToPage(RECORD_PAGE) },
+                    )
+                } else {
+                    LockedLibraryPrompt()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockedLibraryPrompt() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Unlock the recovery key to open your library.", style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+private const val HOME_ROUTE = "home"
+private const val DIAGNOSTICS_ROUTE = "diagnostics"
+private const val BATTERY_ROUTE = "battery"
+private const val PIN_ROUTE = "pin"
+private const val TOP_LEVEL_PAGES = 2
+private const val RECORD_PAGE = 0
+private const val LIBRARY_PAGE = 1
+private const val NAV_TRANSITION_MILLIS = 220

@@ -1,0 +1,70 @@
+# EchoVault
+
+EchoVault is a local-first personal AI memory project. The current Android app is an engineering build with user-started offline capture, encrypted segment storage and recovery, playback, verified export, consent onboarding, and optional app lock. It does not contact a network or AI service.
+
+See [the MVP and architecture document](docs/echovault-mvp-architecture.md) for product principles, scope, and proposed architecture.
+
+## Requirements
+
+- JDK 17
+- Android SDK Platform 37.1 and Android Build Tools 36.0.0
+- Android Studio or an Android SDK installation
+
+The confirmed minimum is Android 8.0 (API 26). API 26–28 use frame-clock accounting for interruption gaps because Android does not expose `isClientSilenced()` there; optional call-state monitoring uses `PhoneStateListener` only if `READ_PHONE_STATE` is already granted. The app requests notification permission only on Android 13 (API 33) and later.
+
+Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` to your SDK location, or create an untracked `local.properties` containing `sdk.dir=<absolute SDK path>`. Do not commit `local.properties`.
+
+## Build and lint
+
+On Windows:
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:lintDebug
+```
+
+On macOS or Linux:
+
+```sh
+bash ./gradlew :app:assembleDebug :app:lintDebug
+```
+
+The Gradle wrapper downloads the pinned Gradle distribution on first use. To install the debug app on a connected device or emulator, run `.\gradlew.bat :app:installDebug` on Windows or `bash ./gradlew :app:installDebug` on macOS/Linux.
+
+## Current scope
+
+### UI and navigation
+
+- The app uses stable Jetpack Compose Material 3 1.5.0 through Compose BOM 2026.12.00, with wallpaper-based dynamic color on Android 12+ and a custom light/dark fallback palette.
+- Navigation Compose 2.10.2 supplies animated destinations and predictive system back. Record and Library are swipeable top-level pages and remain available from the bottom navigation. Navigation motion follows Android's system animator setting and switches to immediate transitions when animations are disabled.
+- Recording renders a live, bounded amplitude trace from the PCM capture path. Per-segment peak envelopes are stored in encrypted sidecars; playback supports waveform seek and marks known gaps. Older recordings without an envelope show an explicit placeholder instead of decoding the audio to synthesize one.
+- Segment swipe-to-delete opens the existing confirmation flow; audio is never removed by a gesture alone.
+
+### M1–M5 capture, storage, recovery, and library
+
+- Start only from the visible app after microphone and notification permission checks; Android's foreground-service notification provides persistent Pause/Resume and Stop controls.
+- Capture uses 16 kHz mono PCM input and AAC-LC at 32 kbps in raw ADTS (`.aac`) segments, targeting five minutes per segment. Rotation occurs at encoded AAC frame boundaries without restarting the microphone; these defaults still require device and speech-quality validation.
+- Recordings are written under app-private `files/sessions/<session-id>/`. Each segment is streamed to a `.part` file, periodically flushed and synced, then atomically finalized with a JSON sidecar containing timing, frame count, size, and SHA-256. Silence is retained; there is no voice-activity suppression.
+- A Room database indexes sessions, segments, and gaps. Session/segment metadata and `gaps.json` sidecars can rebuild the catalog. Android 10+ audio-silencing reports and frame-clock drift are recorded as gaps; on API 26–28, frame-clock accounting is the available interruption signal. Optional call-state gap detection is active only when Android phone-state permission is already granted, using the platform callback on API 31+ and `PhoneStateListener` on API 26–30. Microphone permission revocation and capture failures are surfaced and recorded.
+- The recorder shows estimated session coverage and recent gaps. Coverage includes deliberate pauses. Available storage is checked periodically: warn at 256 MiB and stop cleanly at 64 MiB; these thresholds are provisional engineering defaults. The app never deletes recordings automatically.
+- Audio segments and session, segment, and gap sidecars are encrypted with Tink Streaming AEAD. The data key is wrapped by an Android Keystore key and by a required recovery passphrase (scrypt-derived AES-GCM key). After an interrupted write, startup recovery preserves complete authenticated chunks and complete ADTS frames, records the killed interval, and marks the session as needing recovery.
+- The library browses recordings by local day/hour/session, shows known gaps, and plays encrypted ADTS segments through Media3. Playback supports seek, speed toggle, and encrypted bookmarks. Individual, multi-select, whole-day, and chosen date-range deletions require confirmation and warn that EchoVault has not exported the audio.
+- Deletion is user-confirmed and EchoVault never removes unexported audio automatically.
+
+### M6 verified export
+
+- From a session, day, or selected date range, choose a SAF destination and export original raw ADTS AAC segments. Decrypted AAC is the default; an encrypted bundle is optional and includes the passphrase-wrapped recording keyset. Decrypted exports can optionally include additional `.m4a` copies, muxed from the original AAC frames without re-encoding; these plaintext copies are not included in encrypted bundles.
+- Every exported file is read back and checked for byte count and SHA-256. `manifest.json` records sessions, segment timing, known gaps, and file hashes; `manifest.sha256` independently checks the manifest.
+- Verify an export on a computer with `python tools/verify/verify.py <export-folder>`. For an encrypted bundle, install the optional pinned dependencies from `tools/verify/requirements.txt` and use `--decrypt`; the tool prompts for the recovery passphrase and authenticates/decrypts each segment without writing plaintext audio.
+- EchoVault does not yet import/restore bundles into the app. SAF export, `.m4a` muxing, device-to-computer copying, and physical-device read-back are not yet validated.
+
+### M7 onboarding and hardening
+
+- First launch shows a local-recording, recovery-passphrase, and consent notice. Microphone and notification permissions are still requested only when the user taps Start.
+- The Diagnostics screen reports platform and permission state, capture service state, available app storage, recovery-key presence, and battery-optimization status. It does not include audio, transcripts, recording names, or timestamps.
+- An optional app lock supports a salted scrypt PIN and Android strong biometric/device-credential authentication, with a short lockout after repeated incorrect PIN attempts. It locks the app UI after leaving the foreground; it is not a substitute for device security or at-rest encryption.
+- An OEM battery checklist explains settings that can affect long-running capture. EchoVault does not change battery exemptions or start capture automatically.
+
+### Engineering limits
+
+- This remains an engineering build. The Room database index (including timestamps and paths) is not encrypted, and legacy plaintext audio is not migrated. Clearing app data or losing the device can make encrypted recordings inaccessible. There is no in-app bundle restore or AI processing. Do not rely on this build as the only copy of important audio.
+- Physical-device endurance, real crash recovery/playback, SAF export and copy verification, biometric/device credential behavior, call/interference behavior, threshold suitability, codec quality, Keystore behavior, passphrase KDF performance, and OEM power behavior remain unverified. Treat the five-minute AAC segment target and storage thresholds as provisional.
