@@ -72,13 +72,20 @@ internal class TranscriptionWorker(
         }
 
         return try {
-            val model = ModelImportStager(File(applicationContext.filesDir, MODELS_DIRECTORY))
-                .installedModels()
-                .firstOrNull {
-                    it.modelId == job.spec.modelId && it.modelRevision == job.spec.modelRevision
-                } ?: throw JobFailure(MODEL_MISSING)
-            val files = ModelImportStager(File(applicationContext.filesDir, MODELS_DIRECTORY))
-                .verifiedInstalledFiles(model)
+            val modelStager = ModelImportStager(File(applicationContext.filesDir, MODELS_DIRECTORY))
+            val installedModels = try {
+                modelStager.installedModels()
+            } catch (_: IOException) {
+                throw JobFailure(MODEL_INVALID)
+            }
+            val model = installedModels.firstOrNull {
+                it.modelId == job.spec.modelId && it.modelRevision == job.spec.modelRevision
+            } ?: throw JobFailure(MODEL_MISSING)
+            val files = try {
+                modelStager.verifiedInstalledFiles(model)
+            } catch (_: IOException) {
+                throw JobFailure(MODEL_INVALID)
+            }
             val segment = repository.segments(job.spec.sessionId)
                 .firstOrNull { it.segmentIndex == job.spec.segmentIndex }
                 ?.takeIf {
@@ -172,6 +179,7 @@ internal class TranscriptionWorker(
         const val INVALID_JOB = "invalid_job"
         const val WORKER_FAILED = "worker_failed"
         const val MODEL_MISSING = "model_missing"
+        const val MODEL_INVALID = "model_invalid"
         const val AUDIO_MISSING = "audio_missing"
         const val DECODING_FAILED = "decoding_failed"
         const val RECOGNITION_FAILED = "recognition_failed"
@@ -182,3 +190,14 @@ internal class TranscriptionWorker(
 
 internal fun shouldBackOffForThermalStatus(status: Int): Boolean =
     status >= PowerManager.THERMAL_STATUS_SEVERE
+
+internal fun transcriptionErrorMessage(errorCode: String): String = when (errorCode) {
+    "invalid_job" -> "This transcription request is invalid. Select the recording and try again."
+    "worker_failed" -> "Transcription stopped unexpectedly. Retry the job to continue."
+    "model_missing" -> "The speech model is no longer installed. Import it again before retrying."
+    "model_invalid" -> "A model file is missing or changed. Re-import the model before retrying."
+    "audio_missing" -> "The recording changed or is unavailable. Its transcript can’t be generated."
+    "decoding_failed" -> "The recording couldn’t be decoded. The original audio is unchanged."
+    "recognition_failed" -> "The model couldn’t transcribe this recording. Check the model and retry."
+    else -> "Transcription failed. Retry the job; your recording remains unchanged."
+}

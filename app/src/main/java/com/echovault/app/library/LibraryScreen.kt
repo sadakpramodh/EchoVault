@@ -69,6 +69,7 @@ import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -110,6 +111,7 @@ import com.echovault.app.transcription.TranscriptionJobSpec
 import com.echovault.app.transcription.TranscriptionJobState
 import com.echovault.app.transcription.TranscriptionQueue
 import com.echovault.app.transcription.TranscriptionWorkScheduler
+import com.echovault.app.transcription.transcriptionErrorMessage
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -161,8 +163,8 @@ internal fun LibraryScreen(
     var selectedSessionId by remember { mutableStateOf<String?>(null) }
     var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var loadedSessionId by remember { mutableStateOf<String?>(null) }
     var waveformPeaks by remember { mutableStateOf<Map<SegmentKey, ByteArray>>(emptyMap()) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -223,7 +225,9 @@ internal fun LibraryScreen(
                     } else {
                         ""
                     }
-                    error = "Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
+                    error = null
+                    statusMessage =
+                        "Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
                         "${result.folderName} · manifest SHA-256 ${result.manifestSha256}."
                     pendingExportSegments = null
                     pendingExportGaps = emptyList()
@@ -231,6 +235,7 @@ internal fun LibraryScreen(
                     pendingExportTranscriptsRequested = false
                     pendingExportM4a = false
                 } catch (exception: Exception) {
+                    statusMessage = null
                     error = exception.message ?: "Export failed before verification completed."
                 }
             }
@@ -272,7 +277,6 @@ internal fun LibraryScreen(
                 if (selectedSessionId !in loaded.entries.map { it.session.sessionId }) {
                     selectedSessionId = loaded.entries.firstOrNull()?.session?.sessionId
                 }
-                error = null
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -738,12 +742,23 @@ internal fun LibraryScreen(
             }
             error?.let {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                    Text(
-                        it,
-                        modifier = Modifier.padding(14.dp),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            it,
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            onClick = {
+                                error = null
+                                statusMessage = null
+                            },
+                        ) { Text("Dismiss") }
+                    }
                 }
             }
             if (error == null) {
@@ -753,12 +768,18 @@ internal fun LibraryScreen(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                         ),
                     ) {
-                        Text(
-                            it,
-                            modifier = Modifier.padding(14.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                it,
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(onClick = { statusMessage = null }) { Text("Dismiss") }
+                        }
                     }
                 }
             }
@@ -1106,6 +1127,21 @@ internal fun LibraryScreen(
                                                                     },
                                                                 ) { Text("Cancel") }
                                                             }
+                                                        }
+                                                        if (segmentJob?.state == TranscriptionJobState.FAILED) {
+                                                            Text(
+                                                                transcriptionErrorMessage(
+                                                                    segmentJob.errorCode.orEmpty(),
+                                                                ),
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        } else if (segmentJob?.state == TranscriptionJobState.QUEUED) {
+                                                            Text(
+                                                                "Waiting for battery and storage conditions; automatic jobs may also wait for charging.",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
                                                         }
                                                         val preview = waveformPeaks[segmentKey]
                                                         Waveform(

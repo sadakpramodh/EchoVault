@@ -94,6 +94,40 @@ class TranscriptionPipelineTest {
     }
 
     @Test
+    fun multipleRecordingsRemainIndependentlyQueued() {
+        database.catalogDao().upsertSegment(
+            AudioSegmentEntity(
+                sessionId = spec.sessionId,
+                segmentIndex = 2,
+                audioFileRelativePath = "${spec.sessionId}/segment-000002.aac",
+                sidecarRelativePath = "${spec.sessionId}/segment-000002.json",
+                startWallTimeMillis = 1_735_000_000_500L,
+                startElapsedRealtimeNanos = 10_500_000_000L,
+                timeZoneId = "UTC",
+                sampleCount = 500,
+                sampleRateHz = 1_000,
+                durationMillis = 500,
+                byteCount = 64,
+                sha256 = "b".repeat(64),
+                state = SegmentFileState.FINALIZED,
+            ),
+        )
+
+        val first = queue.enqueue(spec, 100)
+        val second = queue.enqueue(
+            spec.copy(segmentIndex = 2, segmentSha256 = "b".repeat(64)),
+            100,
+        )
+
+        assertNotEquals(first.spec.jobId, second.spec.jobId)
+        assertEquals(
+            setOf(first.spec.jobId, second.spec.jobId),
+            queue.all().map { it.spec.jobId }.toSet(),
+        )
+        assertTrue(queue.all().all { it.state == TranscriptionJobState.QUEUED })
+    }
+
+    @Test
     fun failedJobResumesAtFirstUncheckpointedChunkAndPreservesTimelineGaps() = runBlocking {
         val queued = queue.enqueue(spec, 1_000)
         val recognizer = FakeRecognizer(failOnCallOnce = 3)

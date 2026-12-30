@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -124,7 +125,8 @@ internal fun TranscriptionScreen(
     var revisions by remember { mutableStateOf<List<TranscriptRevisionEntity>>(emptyList()) }
     var waveformPeaks by remember { mutableStateOf<ByteArray?>(null) }
     var editedText by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var catalogInitialized by remember { mutableStateOf(false) }
     var installedModels by remember { mutableStateOf<List<InstalledModelRecord>>(emptyList()) }
     var autoTranscribeMode by remember {
@@ -178,7 +180,6 @@ internal fun TranscriptionScreen(
             entries = loaded.first
             jobs = loaded.second
             completedJobVersions = completedTranscriptJobVersions(loaded.second)
-            error = null
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
@@ -261,7 +262,8 @@ internal fun TranscriptionScreen(
                     }
                     count
                 }
-                error = if (activeCount == 0) {
+                error = null
+                statusMessage = if (activeCount == 0) {
                     "No existing recordings need transcription."
                 } else {
                     "Queued or already processing $activeCount existing recording(s)."
@@ -278,6 +280,8 @@ internal fun TranscriptionScreen(
         try {
             transcriptionPreferences.setAutoTranscribeMode(mode)
             autoTranscribeMode = mode
+            error = null
+            statusMessage = "Auto-transcription set to ${autoTranscribeModeName(mode)}."
             if (previousMode == AutoTranscribeMode.OFF && mode != AutoTranscribeMode.OFF) {
                 offerBackfill = true
             }
@@ -365,6 +369,10 @@ internal fun TranscriptionScreen(
     }
     val amplitudes = waveformPeaks?.map { it.toInt() and 0xff }.orEmpty()
     val durationMillis = selected?.segment?.durationMillis?.coerceAtLeast(1) ?: 1L
+    val activeJobCount = jobs.count {
+        it.state == TranscriptionJobState.QUEUED || it.state == TranscriptionJobState.RUNNING
+    }
+    val failedJobCount = jobs.count { it.state == TranscriptionJobState.FAILED }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -417,6 +425,98 @@ internal fun TranscriptionScreen(
             ) {
                 Icon(Icons.Outlined.Inventory2, contentDescription = null)
                 Text("Manage speech models", modifier = Modifier.padding(start = 8.dp))
+            }
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "${entries.size} saved transcript(s)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            "$activeJobCount processing or queued · $failedJobCount need retry · " +
+                                "${installedModels.size} imported model(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Search transcripts") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotBlank()) {
+                    {
+                        TextButton(onClick = { query = "" }) { Text("Clear") }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+            )
+            error?.let { message ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            message,
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            onClick = {
+                                error = null
+                                statusMessage = null
+                            },
+                        ) { Text("Dismiss") }
+                    }
+                }
+            }
+            if (error == null) statusMessage?.let { message ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            message,
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(onClick = { statusMessage = null }) { Text("Dismiss") }
+                    }
+                }
             }
 
             SectionTitle("AI settings")
@@ -490,30 +590,6 @@ internal fun TranscriptionScreen(
                 )
             }
 
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search transcripts") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                singleLine = true,
-            )
-
-            error?.let { message ->
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
-                ) {
-                    Text(
-                        message,
-                        modifier = Modifier.padding(14.dp),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-
             SectionTitle("Processing queue")
             if (jobs.isEmpty()) {
                 Text(
@@ -538,10 +614,21 @@ internal fun TranscriptionScreen(
                             )
                             Text(
                                 "Segment ${job.spec.segmentIndex} · attempt ${job.attemptCount}" +
-                                    (job.errorCode?.let { " · $it" } ?: ""),
+                                    (job.errorCode?.let { " · ${transcriptionErrorMessage(it)}" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (job.state == TranscriptionJobState.FAILED) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
+                            if (job.state == TranscriptionJobState.QUEUED) {
+                                Text(
+                                    "Waiting for battery and storage conditions; automatic jobs may also wait for charging.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (job.state == TranscriptionJobState.FAILED) {
                                 TextButton(
                                     onClick = {
@@ -558,6 +645,7 @@ internal fun TranscriptionScreen(
                                                 }
                                                 refreshVersion += 1
                                             } catch (exception: Exception) {
+                                                statusMessage = null
                                                 error = exception.message ?: "Transcription retry failed."
                                             }
                                         }
@@ -576,6 +664,7 @@ internal fun TranscriptionScreen(
                                                 }
                                                 refreshVersion += 1
                                             } catch (exception: Exception) {
+                                                statusMessage = null
                                                 error = exception.message ?: "Transcription could not be cancelled."
                                             }
                                         }
@@ -650,6 +739,11 @@ internal fun TranscriptionScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
+                                "${entry.transcript.modelId} · revision ${entry.transcript.modelRevision.take(12)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
                                 entry.transcript.text.ifBlank { "No recognized words in this segment." },
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 4,
@@ -704,6 +798,11 @@ internal fun TranscriptionScreen(
                             "Playback · ${formatPosition(playbackPositionMillis)} / " +
                                 formatPosition(entry.segment.durationMillis),
                             style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "${entry.transcript.modelId} · revision ${entry.transcript.modelRevision.take(12)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Waveform(
                             amplitudes = amplitudes,
@@ -948,6 +1047,12 @@ private fun formatPosition(positionMillis: Long): String {
     } else {
         "%02d:%02d".format(minutes, seconds)
     }
+}
+
+private fun autoTranscribeModeName(mode: AutoTranscribeMode): String = when (mode) {
+    AutoTranscribeMode.OFF -> "Off"
+    AutoTranscribeMode.WHILE_CHARGING -> "While charging"
+    AutoTranscribeMode.ANYTIME -> "Anytime"
 }
 
 private const val NANOS_PER_MILLISECOND = 1_000_000L

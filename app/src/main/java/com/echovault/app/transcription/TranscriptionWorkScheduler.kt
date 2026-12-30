@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 internal data class TranscriptionConstraintPolicy(
     val requiresCharging: Boolean,
     val requiresBatteryNotLow: Boolean,
+    val requiresStorageNotLow: Boolean,
 )
 
 internal fun transcriptionConstraintPolicy(
@@ -20,6 +21,7 @@ internal fun transcriptionConstraintPolicy(
 ): TranscriptionConstraintPolicy = TranscriptionConstraintPolicy(
     requiresCharging = !userInitiated && mode == AutoTranscribeMode.WHILE_CHARGING,
     requiresBatteryNotLow = true,
+    requiresStorageNotLow = true,
 )
 
 internal class TranscriptionWorkScheduler(context: Context) {
@@ -38,6 +40,7 @@ internal class TranscriptionWorkScheduler(context: Context) {
                 Constraints.Builder()
                     .setRequiresCharging(policy.requiresCharging)
                     .setRequiresBatteryNotLow(policy.requiresBatteryNotLow)
+                    .setRequiresStorageNotLow(policy.requiresStorageNotLow)
                     .build(),
             )
             .setBackoffCriteria(
