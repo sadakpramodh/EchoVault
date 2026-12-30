@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
@@ -119,6 +122,7 @@ internal fun TranscriptionScreen(
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    var showTranscriptionTools by rememberSaveable { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<TranscriptEntry>>(emptyList()) }
     var jobs by remember { mutableStateOf<List<TranscriptionJob>>(emptyList()) }
     var selectedTranscriptId by remember { mutableStateOf<Long?>(null) }
@@ -519,182 +523,222 @@ internal fun TranscriptionScreen(
                 }
             }
 
-            SectionTitle("AI settings")
             Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showTranscriptionTools = !showTranscriptionTools },
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             ) {
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "Auto-transcribe new recordings",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = autoTranscribeMode == AutoTranscribeMode.OFF,
-                            onClick = { updateAutoTranscribeMode(AutoTranscribeMode.OFF) },
-                            label = { Text("Off") },
-                        )
-                        FilterChip(
-                            selected = autoTranscribeMode == AutoTranscribeMode.WHILE_CHARGING,
-                            onClick = {
-                                updateAutoTranscribeMode(AutoTranscribeMode.WHILE_CHARGING)
-                            },
-                            label = { Text("While charging") },
-                        )
-                        FilterChip(
-                            selected = autoTranscribeMode == AutoTranscribeMode.ANYTIME,
-                            onClick = { updateAutoTranscribeMode(AutoTranscribeMode.ANYTIME) },
-                            label = { Text("Anytime") },
-                        )
-                    }
-                    Text(
-                        "While charging is the default. Transcription is local and never runs in the recording path.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (installedModels.isEmpty()) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Transcription settings & jobs", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Import a speech model first to enable transcription.",
+                            "$activeJobCount active · $failedJobCount failed · ${installedModels.size} models",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        TextButton(onClick = onOpenModels) { Text("Open Models") }
                     }
+                    Icon(
+                        if (showTranscriptionTools) {
+                            Icons.Outlined.ExpandLess
+                        } else {
+                            Icons.Outlined.ExpandMore
+                        },
+                        contentDescription = if (showTranscriptionTools) {
+                            "Hide transcription settings and jobs"
+                        } else {
+                            "Show transcription settings and jobs"
+                        },
+                    )
                 }
             }
-            if (offerBackfill) {
-                AlertDialog(
-                    onDismissRequest = { offerBackfill = false },
-                    title = { Text("Backfill existing recordings?") },
-                    text = {
-                        Text(
-                            "Queue finalized recordings already in your library using the selected on-device model.",
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                offerBackfill = false
-                                requestBackfill()
-                            },
-                        ) { Text("Backfill") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { offerBackfill = false }) { Text("Not now") }
-                    },
-                )
-            }
-
-            SectionTitle("Processing queue")
-            if (jobs.isEmpty()) {
-                Text(
-                    "No queued transcription jobs.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                jobs.forEach { job ->
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ),
+            if (showTranscriptionTools) {
+                SectionTitle("AI settings")
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Text(
+                            "Auto-transcribe new recordings",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                "${job.spec.modelId} · ${job.state.name.lowercase()}",
-                                style = MaterialTheme.typography.titleSmall,
+                            FilterChip(
+                                selected = autoTranscribeMode == AutoTranscribeMode.OFF,
+                                onClick = { updateAutoTranscribeMode(AutoTranscribeMode.OFF) },
+                                label = { Text("Off") },
                             )
-                            Text(
-                                "Segment ${job.spec.segmentIndex} · attempt ${job.attemptCount}" +
-                                    (job.errorCode?.let { " · ${transcriptionErrorMessage(it)}" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (job.state == TranscriptionJobState.FAILED) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            FilterChip(
+                                selected = autoTranscribeMode == AutoTranscribeMode.WHILE_CHARGING,
+                                onClick = {
+                                    updateAutoTranscribeMode(AutoTranscribeMode.WHILE_CHARGING)
                                 },
+                                label = { Text("While charging") },
                             )
-                            if (job.state == TranscriptionJobState.QUEUED) {
-                                Text(
-                                    "Waiting for battery and storage conditions; automatic jobs may also wait for charging.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (job.state == TranscriptionJobState.FAILED) {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            try {
-                                                withContext(Dispatchers.IO) {
-                                                    if (queue.retry(job.spec.jobId, System.currentTimeMillis())) {
-                                                        workScheduler.schedule(
-                                                            job.spec.jobId,
-                                                            AutoTranscribeMode.ANYTIME,
-                                                            userInitiated = true,
-                                                        )
-                                                    }
-                                                }
-                                                refreshVersion += 1
-                                            } catch (exception: Exception) {
-                                                statusMessage = null
-                                                error = exception.message ?: "Transcription retry failed."
-                                            }
-                                        }
-                                    },
-                                ) { Text("Retry") }
-                            } else if (job.state == TranscriptionJobState.QUEUED ||
-                                job.state == TranscriptionJobState.RUNNING
+                            FilterChip(
+                                selected = autoTranscribeMode == AutoTranscribeMode.ANYTIME,
+                                onClick = { updateAutoTranscribeMode(AutoTranscribeMode.ANYTIME) },
+                                label = { Text("Anytime") },
+                            )
+                        }
+                        Text(
+                            "While charging is the default. Transcription is local and never runs in the recording path.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (installedModels.isEmpty()) {
+                            Text(
+                                "Import a speech model first to enable transcription.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = onOpenModels) { Text("Open Models") }
+                        }
+                    }
+                }
+                if (offerBackfill) {
+                    AlertDialog(
+                        onDismissRequest = { offerBackfill = false },
+                        title = { Text("Backfill existing recordings?") },
+                        text = {
+                            Text(
+                                "Queue finalized recordings already in your library using the selected on-device model.",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    offerBackfill = false
+                                    requestBackfill()
+                                },
+                            ) { Text("Backfill") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { offerBackfill = false }) { Text("Not now") }
+                        },
+                    )
+                }
+
+                SectionTitle("Processing queue")
+                if (jobs.isEmpty()) {
+                    Text(
+                        "No queued transcription jobs.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    jobs.forEach { job ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            try {
-                                                withContext(Dispatchers.IO) {
-                                                    queue.cancel(job.spec.jobId, System.currentTimeMillis())
-                                                    workScheduler.cancel(job.spec.jobId)
-                                                }
-                                                refreshVersion += 1
-                                            } catch (exception: Exception) {
-                                                statusMessage = null
-                                                error = exception.message ?: "Transcription could not be cancelled."
-                                            }
-                                        }
+                                Text(
+                                    "${job.spec.modelId} · ${job.state.name.lowercase()}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    "Segment ${job.spec.segmentIndex} · attempt ${job.attemptCount}" +
+                                        (job.errorCode?.let { " · ${transcriptionErrorMessage(it)}" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (job.state == TranscriptionJobState.FAILED) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                ) { Text("Cancel") }
+                                )
+                                if (job.state == TranscriptionJobState.QUEUED) {
+                                    Text(
+                                        "Waiting for battery and storage conditions; automatic jobs may also wait for charging.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (job.state == TranscriptionJobState.FAILED) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        if (queue.retry(job.spec.jobId, System.currentTimeMillis())) {
+                                                            workScheduler.schedule(
+                                                                job.spec.jobId,
+                                                                AutoTranscribeMode.ANYTIME,
+                                                                userInitiated = true,
+                                                            )
+                                                        }
+                                                    }
+                                                    refreshVersion += 1
+                                                } catch (exception: Exception) {
+                                                    statusMessage = null
+                                                    error = exception.message ?: "Transcription retry failed."
+                                                }
+                                            }
+                                        },
+                                    ) { Text("Retry") }
+                                } else if (job.state == TranscriptionJobState.QUEUED ||
+                                    job.state == TranscriptionJobState.RUNNING
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        queue.cancel(job.spec.jobId, System.currentTimeMillis())
+                                                        workScheduler.cancel(job.spec.jobId)
+                                                    }
+                                                    refreshVersion += 1
+                                                } catch (exception: Exception) {
+                                                    statusMessage = null
+                                                    error = exception.message ?: "Transcription could not be cancelled."
+                                                }
+                                            }
+                                        },
+                                    ) { Text("Cancel") }
+                                }
                             }
                         }
                     }
                 }
-            }
-            Text(
-                "Transcription runs on-device and remains isolated from recording. Automatic jobs wait for their configured power condition.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                Text(
+                    "Transcription runs on-device and remains isolated from recording. Automatic jobs wait for their configured power condition.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
-            SectionTitle("On-device settings")
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                SectionTitle("On-device settings")
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
                 ) {
-                    Text(
-                        "Imported speech models stay in app-private storage. Model files are trusted as supplied by you; EchoVault records their file hashes and checks them before use.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Imported speech models stay in app-private storage. Model files are trusted as supplied by you; EchoVault records their file hashes and checks them before use.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
 

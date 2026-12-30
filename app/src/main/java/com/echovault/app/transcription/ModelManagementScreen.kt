@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,12 +42,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.echovault.app.crypto.LocalKeyManager
@@ -68,6 +74,7 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
     var showLicense by remember { mutableStateOf(false) }
     var showPickerChoice by remember { mutableStateOf(false) }
     var importingModelId by remember { mutableStateOf<String?>(null) }
+    var expandedModelId by rememberSaveable { mutableStateOf<String?>(null) }
 
     suspend fun reloadInventory() {
         val loaded = withContext(Dispatchers.IO) {
@@ -140,9 +147,10 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -154,7 +162,14 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null)
                 }
-                Text("Speech models", style = MaterialTheme.typography.headlineSmall)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Speech models", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "${installed.size} imported · ${models.size} available",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             Card(
@@ -211,21 +226,45 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(model.displayName, style = MaterialTheme.typography.titleMedium)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(model.displayName, style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "${model.adapter.name.lowercase()} · ${model.languageTags.joinToString()}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Text(
-                            "${model.adapter.name.lowercase()} · ${model.languageTags.joinToString()} · " +
-                                formatBytes(model.approximateSizeBytes),
+                            "Approx. ${formatBytes(model.approximateSizeBytes)} · ${model.licenseId} licence",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            "Licence: ${model.licenseId}\nFiles: ${model.expectedFiles.joinToString()}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text("Source: ${model.sourcePageUrl}", style = MaterialTheme.typography.bodySmall)
-                        Text("Licence URL: ${model.licenseUrl}", style = MaterialTheme.typography.bodySmall)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Text(
+                                "Required files · ${model.expectedFiles.joinToString()}",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    openSourcePage(context, model.licenseUrl) { error = it }
+                                },
+                                enabled = importingModelId == null,
+                            ) {
+                                Text("View licence")
+                            }
+                        }
                         if (installedRecord == null) {
                             Text(
                                 "Import a speech model first to enable transcription.",
@@ -233,16 +272,66 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         } else {
-                            Text(
-                                "Imported · revision ${installedRecord.modelRevision.take(12)}",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            installedRecord.files.forEach { file ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    "${file.path} · ${formatBytes(file.sizeBytes)} · SHA-256 ${file.sha256}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    "Imported · ${installedRecord.files.size} verified file(s)",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
                                 )
+                                TextButton(
+                                    onClick = {
+                                        expandedModelId = if (expandedModelId == model.id) null else model.id
+                                    },
+                                    modifier = Modifier.align(Alignment.Start),
+                                ) {
+                                    Text(
+                                        if (expandedModelId == model.id) {
+                                            "Hide verification details"
+                                        } else {
+                                            "Show verification details"
+                                        },
+                                    )
+                                    Icon(
+                                        if (expandedModelId == model.id) {
+                                            Icons.Outlined.ExpandLess
+                                        } else {
+                                            Icons.Outlined.ExpandMore
+                                        },
+                                        contentDescription = null,
+                                    )
+                                }
+                            }
+                            if (expandedModelId == model.id) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                ) {
+                                    SelectionContainer {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                "Revision · ${installedRecord.modelRevision}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                            installedRecord.files.forEach { file ->
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        "${file.path} · ${formatBytes(file.sizeBytes)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                    Text(
+                                                        "SHA-256 · ${file.sha256}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Row(
