@@ -44,7 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -61,7 +65,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
         mutableStateOf(preferences.retentionDays()?.toString().orEmpty())
     }
     var remindersEnabled by rememberSaveable { mutableStateOf(preferences.deletionReminderEnabled()) }
-    var retentionExpanded by rememberSaveable { mutableStateOf(true) }
+    var retentionExpanded by rememberSaveable { mutableStateOf(false) }
     var exportEnabled by rememberSaveable { mutableStateOf(preferences.dailyTranscriptExportEnabled()) }
     var exportFolder by rememberSaveable {
         mutableStateOf(preferences.dailyTranscriptExportFolder()?.toString())
@@ -69,6 +73,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
     var exportExpanded by rememberSaveable { mutableStateOf(false) }
     var diaryEnabled by rememberSaveable { mutableStateOf(preferences.aiDiaryEnabled()) }
     var diaryExpanded by rememberSaveable { mutableStateOf(false) }
+    var scheduledRemindersExpanded by rememberSaveable { mutableStateOf(false) }
     var scheduledPromptEnabled by rememberSaveable { mutableStateOf(preferences.scheduledDailyPromptEnabled()) }
     var scheduledMinute by rememberSaveable { mutableStateOf(preferences.scheduledDailyPromptMinuteOfDay()) }
     var resumeAfterRestart by rememberSaveable { mutableStateOf(preferences.resumeAfterRestartEnabled()) }
@@ -166,10 +171,12 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
                                 else retentionSummary(limitText),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(onClick = { retentionExpanded = !retentionExpanded }) {
-                            Text(if (retentionExpanded) "Hide" else "Edit")
+                        SettingsGroupToggle("recording retention", retentionExpanded) {
+                            retentionExpanded = !retentionExpanded
                         }
                     }
                     if (retentionExpanded) {
@@ -249,8 +256,6 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) { Text("Save retention settings") }
-                        statusMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-                        errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
@@ -270,10 +275,12 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
                                 else "Off",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(onClick = { exportExpanded = !exportExpanded }) {
-                            Text(if (exportExpanded) "Hide" else "Edit")
+                        SettingsGroupToggle("daily transcript export", exportExpanded) {
+                            exportExpanded = !exportExpanded
                         }
                     }
                     if (exportExpanded) {
@@ -348,10 +355,12 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
                                 else "Off",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(onClick = { diaryExpanded = !diaryExpanded }) {
-                            Text(if (diaryExpanded) "Hide" else "Edit")
+                        SettingsGroupToggle("AI Diary", diaryExpanded) {
+                            diaryExpanded = !diaryExpanded
                         }
                     }
                     if (diaryExpanded) {
@@ -390,98 +399,112 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Scheduled reminders", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (scheduledPromptEnabled) "Daily prompt · ${formatMinuteOfDay(scheduledMinute)}"
-                        else "Off",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "At the chosen time EchoVault posts a notification. Recording starts only if you tap " +
-                            "Start recording now on that notification. Android may delay the reminder.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            TimePickerDialog(
-                                context,
-                                { _, hour, minute ->
-                                    scheduledMinute = hour * 60 + minute
-                                    try {
-                                        preferences.setScheduledDailyPrompt(
-                                            scheduledPromptEnabled,
-                                            scheduledMinute,
-                                        )
-                                        if (scheduledPromptEnabled) {
-                                            ScheduledCapturePromptScheduler(context).schedule()
-                                        }
-                                        errorMessage = null
-                                    } catch (exception: Exception) {
-                                        errorMessage = "The reminder time could not be saved."
-                                    }
-                                },
-                                scheduledMinute / 60,
-                                scheduledMinute % 60,
-                                false,
-                            ).show()
-                        },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("Choose daily reminder time") }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Daily recording reminder")
-                        Switch(
-                            checked = scheduledPromptEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS,
-                                    ) != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    try {
-                                        preferences.setScheduledDailyPrompt(enabled, scheduledMinute)
-                                        scheduledPromptEnabled = enabled
-                                        if (enabled) ScheduledCapturePromptScheduler(context).schedule()
-                                        else ScheduledCapturePromptScheduler(context).cancel()
-                                        errorMessage = null
-                                    } catch (exception: Exception) {
-                                        errorMessage = "The daily reminder setting could not be saved."
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Offer resume after reboot or update")
+                            Text("Scheduled reminders", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Notification only; never starts recording automatically.",
+                                scheduledRemindersSummary(
+                                    scheduledPromptEnabled,
+                                    scheduledMinute,
+                                    resumeAfterRestart,
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Switch(
-                            checked = resumeAfterRestart,
-                            onCheckedChange = { enabled ->
-                                try {
-                                    preferences.setResumeAfterRestartEnabled(enabled)
-                                    resumeAfterRestart = enabled
-                                    errorMessage = null
-                                } catch (exception: IOException) {
-                                    errorMessage = "The resume reminder setting could not be saved."
-                                }
-                            },
+                        SettingsGroupToggle("scheduled reminders", scheduledRemindersExpanded) {
+                            scheduledRemindersExpanded = !scheduledRemindersExpanded
+                        }
+                    }
+                    if (scheduledRemindersExpanded) {
+                        Text(
+                            "At the chosen time EchoVault posts a notification. Recording starts only if you tap " +
+                                "Start recording now on that notification. Android may delay the reminder.",
+                            style = MaterialTheme.typography.bodyMedium,
                         )
+                        OutlinedButton(
+                            onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        scheduledMinute = hour * 60 + minute
+                                        try {
+                                            preferences.setScheduledDailyPrompt(
+                                                scheduledPromptEnabled,
+                                                scheduledMinute,
+                                            )
+                                            if (scheduledPromptEnabled) {
+                                                ScheduledCapturePromptScheduler(context).schedule()
+                                            }
+                                            errorMessage = null
+                                        } catch (exception: Exception) {
+                                            errorMessage = "The reminder time could not be saved."
+                                        }
+                                    },
+                                    scheduledMinute / 60,
+                                    scheduledMinute % 60,
+                                    false,
+                                ).show()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("Choose daily reminder time") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Daily recording reminder")
+                            Switch(
+                                checked = scheduledPromptEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        try {
+                                            preferences.setScheduledDailyPrompt(enabled, scheduledMinute)
+                                            scheduledPromptEnabled = enabled
+                                            if (enabled) ScheduledCapturePromptScheduler(context).schedule()
+                                            else ScheduledCapturePromptScheduler(context).cancel()
+                                            errorMessage = null
+                                        } catch (exception: Exception) {
+                                            errorMessage = "The daily reminder setting could not be saved."
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Offer resume after reboot or update")
+                                Text(
+                                    "Notification only; never starts recording automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Switch(
+                                checked = resumeAfterRestart,
+                                onCheckedChange = { enabled ->
+                                    try {
+                                        preferences.setResumeAfterRestartEnabled(enabled)
+                                        resumeAfterRestart = enabled
+                                        errorMessage = null
+                                    } catch (exception: IOException) {
+                                        errorMessage = "The resume reminder setting could not be saved."
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -494,6 +517,34 @@ internal fun StorageSettingsScreen(onBack: () -> Unit) {
 private fun retentionSummary(days: String): String =
     days.toIntOrNull()?.let { "Automatically remove recordings after $it days." }
         ?: "Keep all recordings unless you delete them."
+
+@Composable
+private fun SettingsGroupToggle(
+    groupName: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val action = if (expanded) "Hide" else "Show"
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier.semantics {
+            contentDescription = "$action $groupName settings"
+            stateDescription = if (expanded) "Expanded" else "Collapsed"
+        },
+    ) {
+        Text(action)
+    }
+}
+
+internal fun scheduledRemindersSummary(
+    scheduledPromptEnabled: Boolean,
+    minuteOfDay: Int,
+    resumeAfterRestart: Boolean,
+): String {
+    val prompt = if (scheduledPromptEnabled) "Daily prompt · ${formatMinuteOfDay(minuteOfDay)}" else "Daily prompt off"
+    val resume = if (resumeAfterRestart) "Resume reminder on" else "Resume reminder off"
+    return "$prompt · $resume"
+}
 
 private fun exportFolderLabel(uri: String?): String =
     uri?.let { "Selected folder: ${Uri.parse(it).lastPathSegment ?: "chosen folder"}" }

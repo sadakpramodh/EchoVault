@@ -62,6 +62,7 @@ The Gradle wrapper downloads the pinned Gradle distribution on first use. To ins
 
 - Insights calculate recording duration, active days, transcript-derived speech time and word counts, a day-by-hour heatmap, and weekday shape locally from the encrypted catalog. The optional Diary uses extractive summaries on-device; transcript search includes romanized Telugu and opens the matching audio moment. Analytics remain in app-private storage and are excluded from Android backup.
 - Daily transcript export is opt-in, writes plaintext transcripts only to a folder explicitly selected through the system folder picker, and never includes audio. The Diagnostics export contains device/app state and permission/storage status only; it excludes audio, transcript text, recording names, and timestamps.
+- Storage and privacy settings keep retention, transcript export, diary, and reminder controls collapsed by default, with a one-line status summary and an accessible expand/collapse action for each group.
 - A daily reminder uses best-effort WorkManager scheduling, not exact alarms. Its notification has an explicit Start action; no schedule starts capture automatically. Optional reboot/update recovery posts a review notification only. `RECEIVE_BOOT_COMPLETED` is used only for that opt-in prompt.
 
 ### M8 on-device transcription
