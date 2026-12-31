@@ -8,7 +8,9 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:name=".EchoVaultApplication"
+        android:icon="@mipmap/ic_launcher"
         android:label="EchoVault"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"
