@@ -1,10 +1,14 @@
 package com.echovault.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,12 +39,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -108,10 +117,18 @@ internal fun ConsentScreen(onAccept: () -> Unit) {
             )
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .toggleable(
+                            value = acknowledged,
+                            role = Role.Checkbox,
+                            onValueChange = { acknowledged = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                    Checkbox(checked = acknowledged, onCheckedChange = null)
                     Text("I understand how EchoVault records and protects audio.")
                 }
             }
@@ -204,7 +221,11 @@ internal fun AppLockScreen(
             )
             error?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(8.dp))
             Button(
@@ -269,7 +290,11 @@ internal fun PinSetupScreen(
             )
             error?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -365,7 +390,6 @@ internal fun DiagnosticsScreen(
                         "Not required on this Android version"
                     },
                 )
-                DiagnosticLine("Optional phone state", permissionState(context, Manifest.permission.READ_PHONE_STATE))
                 DiagnosticLine("Recovery key", if (keysetExists) "Present" else "Not set up")
                 DiagnosticLine(
                     "App lock",
@@ -433,6 +457,20 @@ internal fun DiagnosticsScreen(
 
 @Composable
 internal fun BatteryGuideScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var settingsError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun openSettings(intent: Intent) {
+        try {
+            context.startActivity(intent)
+            settingsError = null
+        } catch (exception: ActivityNotFoundException) {
+            settingsError = "Android could not open that settings screen. Open Settings and find EchoVault under Apps."
+        } catch (exception: SecurityException) {
+            settingsError = "Android denied access to that settings screen."
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         color = MaterialTheme.colorScheme.background,
@@ -475,7 +513,33 @@ internal fun BatteryGuideScreen(onBack: () -> Unit) {
             )
             BatteryStep("01", "Allow microphone and notifications", "Use Android app settings to grant the permissions needed for visible capture.")
             BatteryStep("02", "Review battery limits", "If available, choose Unrestricted or Don't optimize for EchoVault.")
-            BatteryStep("03", "Check device-specific controls", "Some manufacturers offer background activity or auto-start settings.")
+            OutlinedButton(
+                onClick = { openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("Open battery optimization settings") }
+            OutlinedButton(
+                onClick = {
+                    openSettings(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("Open EchoVault app settings") }
+            settingsError?.let { message ->
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            BatteryStep(
+                "03",
+                "Check device-specific controls",
+                "On iQOO or Vivo, look for Auto-start or Background power consumption under Settings > Apps or Battery. Menu names vary; EchoVault cannot change these settings automatically.",
+            )
             BatteryStep("04", "Keep the capture notice visible", "The ongoing Android notification indicates that recording is active.")
             BatteryStep("05", "Test before relying on it", "Make a short user-started recording with the screen off, then inspect Diagnostics for gaps.")
             Text(
@@ -490,18 +554,15 @@ internal fun BatteryGuideScreen(onBack: () -> Unit) {
 @Composable
 private fun DiagnosticLine(label: String, value: String) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.labelLarge)
             Text(
                 value,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f).padding(start = 16.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }
     }

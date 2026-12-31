@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -203,7 +208,9 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                 ) {
                     Text(
                         message,
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(14.dp).semantics {
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
@@ -212,6 +219,7 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
             if (importingModelId != null) {
                 Text(
                     "Validating and importing model files…",
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -389,10 +397,20 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${model.displayName} is provided under ${model.licenseId}.")
                         Text("Review the licence before importing: ${model.licenseUrl}")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = acceptLicense,
+                                    role = Role.Checkbox,
+                                    onValueChange = { acceptLicense = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = acceptLicense,
-                                onCheckedChange = { acceptLicense = it },
+                                onCheckedChange = null,
                             )
                             Text("I accept the ${model.licenseId} licence terms.")
                         }

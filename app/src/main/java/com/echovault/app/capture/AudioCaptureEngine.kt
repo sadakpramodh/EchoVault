@@ -49,7 +49,6 @@ internal class AudioCaptureEngine(
     private var persistedStateMachine: PersistedSessionStateMachine? = null
     private var activeCrypto: SessionCrypto? = null
     private var gapTracker: CaptureGapTracker? = null
-    private var callStateMonitor: CallStateMonitor? = null
     private var lastReportedFailure: Exception? = null
     private var lastProgress = CaptureProgress()
 
@@ -169,11 +168,9 @@ internal class AudioCaptureEngine(
             endElapsedRealtimeNanos = now,
             recovered = false,
         )
-        closeCallStateMonitor()
     }
 
     fun close() {
-        closeCallStateMonitor()
         gapPersistence.shutdown()
         try {
             gapPersistence.awaitTermination(GAP_PERSISTENCE_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -258,12 +255,10 @@ internal class AudioCaptureEngine(
         activePipeline = pipeline
         try {
             pipeline.start()
-            startCallStateMonitor()
             onProgress(snapshot(CaptureState.RECORDING))
         } catch (exception: Exception) {
             reportInterruption(exception)
             activePipeline = null
-            closeCallStateMonitor()
             throw exception
         }
     }
@@ -297,7 +292,6 @@ internal class AudioCaptureEngine(
 
     private fun finishCurrentRun() {
         val pipeline = activePipeline ?: return
-        closeCallStateMonitor()
         try {
             val result = pipeline.stop()
             lastProgress = pipeline.progress()
@@ -344,27 +338,6 @@ internal class AudioCaptureEngine(
             val recovered = persistedStateMachine?.state == PersistedSessionState.RECORDING
             gapTracker?.end(reason, recovered, now)
         }
-    }
-
-    private fun startCallStateMonitor() {
-        closeCallStateMonitor()
-        val monitor = CallStateMonitor(appContext) { active ->
-            updateGap(
-                reason = RecordingGapReason.CALL,
-                active = active,
-                detectedBy = "telephony_call_state",
-            )
-        }
-        try {
-            if (monitor.start()) callStateMonitor = monitor else monitor.close()
-        } catch (exception: SecurityException) {
-            monitor.close()
-        }
-    }
-
-    private fun closeCallStateMonitor() {
-        callStateMonitor?.close()
-        callStateMonitor = null
     }
 
     @Synchronized

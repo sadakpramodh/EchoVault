@@ -40,6 +40,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -132,7 +134,11 @@ internal fun RecorderScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Outlined.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text(warning, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text(
+                            warning,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
                     }
                 }
             }
@@ -141,7 +147,9 @@ internal fun RecorderScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Text(
                         detail,
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(16.dp).semantics {
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -249,6 +257,10 @@ private fun RecordingHero(snapshot: CaptureSnapshot) {
                     Icon(Icons.Outlined.Mic, contentDescription = null, tint = color)
                     Text(
                         captureStateLabel(state),
+                        modifier = Modifier.semantics {
+                            contentDescription = "Recording status: ${captureStateLabel(state)}"
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = color,
@@ -276,18 +288,17 @@ private fun RecordingHero(snapshot: CaptureSnapshot) {
                 letterSpacing = (-1).sp,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics {
-                    contentDescription = "Captured duration ${formatElapsed(capturedSeconds)}"
+                    contentDescription =
+                        "Elapsed recording time ${formatElapsedForAccessibility(capturedSeconds)}"
                 },
             )
             Waveform(
                 amplitudes = snapshot.liveWaveform,
                 placeholder = snapshot.liveWaveform.isEmpty(),
-                modifier = Modifier.semantics {
-                    contentDescription = if (active) {
-                        "Live microphone waveform"
-                    } else {
-                        "Recording waveform preview appears after capture starts"
-                    }
+                accessibilityLabel = if (active) {
+                    "Live microphone waveform; silence is retained."
+                } else {
+                    "Recording waveform preview appears after capture starts."
                 },
             )
             Text(
@@ -456,6 +467,17 @@ private fun captureStateLabel(state: CaptureState): String = when (state) {
     CaptureState.STOPPED -> "Stopped"
     CaptureState.INTERRUPTED -> "Capture interrupted"
     CaptureState.FAILED -> "Capture failed"
+}
+
+private fun formatElapsedForAccessibility(totalSeconds: Long): String {
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    val seconds = totalSeconds % 60
+    return buildList {
+        if (hours > 0) add("$hours hours")
+        if (minutes > 0) add("$minutes minutes")
+        if (seconds > 0 || isEmpty()) add("$seconds seconds")
+    }.joinToString(", ")
 }
 
 private fun formatElapsed(totalSeconds: Long): String {

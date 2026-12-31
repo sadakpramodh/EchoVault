@@ -69,6 +69,11 @@ class CaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "App task removed; foreground capture remains independent of the activity.")
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         destroyed = true
         if (stateMachine.state in ACTIVE_STATES) {

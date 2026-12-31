@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -73,7 +75,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
@@ -640,13 +645,31 @@ internal fun LibraryScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (selectedSegments.size > 1 && selected != null) {
+                MultiSelectionActionBar(
+                    selectedCount = selectedSegments.size,
+                    onTranscribeSelected = { requestTranscription(selectedSegments.toList()) },
+                    onTranscribeSession = {
+                        requestTranscription(
+                            selected.segments.map {
+                                SegmentKey(selected.session.sessionId, it.segmentIndex)
+                            },
+                        )
+                    },
+                    onExportSelected = { requestExport(selectedSegments.toList()) },
+                    onDeleteSelected = { pendingDelete = selectedSegments.toList() },
+                    onClearSelection = { selectedSegments = emptySet() },
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -699,10 +722,11 @@ internal fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("Export format", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = !encryptedExport,
                                 onClick = { encryptedExport = false },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 label = { Text("Decrypted AAC") },
                             )
                             FilterChip(
@@ -712,25 +736,48 @@ internal fun LibraryScreen(
                                     includeM4aCopy = false
                                     includeTranscripts = false
                                 },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 label = { Text("Encrypted bundle") },
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = includeM4aCopy,
+                                    enabled = !encryptedExport,
+                                    role = Role.Checkbox,
+                                    onValueChange = { includeM4aCopy = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = includeM4aCopy,
                                 enabled = !encryptedExport,
-                                onCheckedChange = { includeM4aCopy = it },
+                                onCheckedChange = null,
                             )
                             Text(
                                 "Also include plaintext .m4a copies (decrypted exports only)",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = includeTranscripts,
+                                    enabled = !encryptedExport,
+                                    role = Role.Checkbox,
+                                    onValueChange = { includeTranscripts = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = includeTranscripts,
                                 enabled = !encryptedExport,
-                                onCheckedChange = { includeTranscripts = it },
+                                onCheckedChange = null,
                             )
                             Text(
                                 "Include plaintext TXT, SRT, and JSON transcripts (decrypted exports only)",
@@ -748,7 +795,9 @@ internal fun LibraryScreen(
                     ) {
                         Text(
                             it,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -774,7 +823,9 @@ internal fun LibraryScreen(
                         ) {
                             Text(
                                 it,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                },
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -876,52 +927,34 @@ internal fun LibraryScreen(
                                 Text(if (selectedSessionPlaying) "Pause" else "Resume")
                             }
                         }
-                        TextButton(
-                            enabled = selectedSegments.isNotEmpty(),
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                            onClick = { pendingDelete = selectedSegments.toList() },
-                        ) {
-                            Icon(Icons.Outlined.Delete, contentDescription = null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Delete selected (${selectedSegments.size})")
-                        }
-                        FilledTonalButton(
-                            enabled = selected.segments.any { it.state != SegmentFileState.CORRUPT },
-                            onClick = {
-                                requestTranscription(
-                                    selected.segments.map {
-                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
-                                    },
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.Subtitles, contentDescription = null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Transcribe session")
-                        }
-                        if (selectedSegments.isNotEmpty()) {
+                        if (selectedSegments.isEmpty()) {
                             FilledTonalButton(
-                                onClick = { requestTranscription(selectedSegments.toList()) },
+                                enabled = selected.segments.any { it.state != SegmentFileState.CORRUPT },
+                                onClick = {
+                                    requestTranscription(
+                                        selected.segments.map {
+                                            SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                        },
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Outlined.Subtitles, contentDescription = null)
                                 Spacer(Modifier.size(8.dp))
-                                Text("Transcribe selected (${selectedSegments.size})")
+                                Text("Transcribe session")
                             }
+                            TextButton(
+                                enabled = selected.segments.isNotEmpty(),
+                                onClick = {
+                                    requestExport(
+                                        selected.segments.map {
+                                            SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                        },
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Export this session") }
                         }
-                        TextButton(
-                            enabled = selected.segments.isNotEmpty(),
-                            onClick = {
-                                requestExport(
-                                    selected.segments.map {
-                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
-                                    },
-                                )
-                            },
-                        ) { Text("Export this session") }
                         if (loadedSessionId == selected.session.sessionId && selected.segments.isNotEmpty()) {
                             val activeSegment = selected.segments.getOrNull(currentSegmentIndex)
                             val duration = activeSegment?.durationMillis?.coerceAtLeast(1L) ?: 1L
@@ -940,6 +973,10 @@ internal fun LibraryScreen(
                                 progress = (seekPositionMillis / duration).coerceIn(0f, 1f),
                                 gaps = activeSegment?.let { waveformGaps(it, selected.gaps) }.orEmpty(),
                                 placeholder = amplitudes.isEmpty(),
+                                accessibilityLabel =
+                                    "Playback waveform for the selected session. Seekable; known gaps are indicated.",
+                                accessibilityStateDescription =
+                                    "Playback position ${formatPosition(currentPositionMillis)} of ${formatPosition(duration)}",
                                 onSeek = if (activeSegment != null && amplitudes.isNotEmpty()) {
                                     { fraction ->
                                         val seekMillis = (fraction * duration).toLong()
@@ -948,9 +985,6 @@ internal fun LibraryScreen(
                                     }
                                 } else {
                                     null
-                                },
-                                modifier = Modifier.semantics {
-                                    contentDescription = "Seekable playback waveform. Known gaps are shaded."
                                 },
                             )
                             if (amplitudes.isEmpty()) {
@@ -1068,6 +1102,14 @@ internal fun LibraryScreen(
                                                 ) {
                                                     Checkbox(
                                                         checked = segmentKey in selectedSegments,
+                                                        modifier = Modifier.semantics {
+                                                            contentDescription =
+                                                                "Select recording segment ${segment.segmentIndex}, " +
+                                                                    formatDateTime(
+                                                                        segment.startWallTimeMillis,
+                                                                        segment.timeZoneId,
+                                                                    )
+                                                        },
                                                         onCheckedChange = { checked ->
                                                             selectedSegments = if (checked) {
                                                                 selectedSegments + segmentKey
@@ -1147,19 +1189,42 @@ internal fun LibraryScreen(
                                                         Waveform(
                                                             amplitudes = preview?.map { it.toInt() and 0xff }.orEmpty(),
                                                             placeholder = preview == null,
+                                                            accessibilityLabel =
+                                                                "Waveform preview for recording segment ${segment.segmentIndex}.",
                                                             height = 34.dp,
                                                             modifier = Modifier.padding(top = 4.dp),
                                                         )
                                                     }
+                                                    val playbackIndex = selected.segments.indexOf(segment)
+                                                    val isCurrentPlaybackSegment =
+                                                        loadedSessionId == selected.session.sessionId &&
+                                                            currentSegmentIndex == playbackIndex
                                                     IconButton(
                                                         onClick = {
-                                                            play(selected, selected.segments.indexOf(segment))
+                                                            if (isCurrentPlaybackSegment && isPlaying) {
+                                                                player.pause()
+                                                            } else {
+                                                                play(selected, playbackIndex)
+                                                            }
                                                         },
                                                         modifier = Modifier.semantics {
-                                                            contentDescription = "Play segment ${segment.segmentIndex}"
+                                                            contentDescription = when {
+                                                                isCurrentPlaybackSegment && isPlaying ->
+                                                                    "Pause playback for segment ${segment.segmentIndex}"
+                                                                isCurrentPlaybackSegment ->
+                                                                    "Resume playback for segment ${segment.segmentIndex}"
+                                                                else -> "Play segment ${segment.segmentIndex}"
+                                                            }
                                                         },
                                                     ) {
-                                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                                                        Icon(
+                                                            if (isCurrentPlaybackSegment && isPlaying) {
+                                                                Icons.Outlined.Pause
+                                                            } else {
+                                                                Icons.Outlined.PlayArrow
+                                                            },
+                                                            contentDescription = null,
+                                                        )
                                                     }
                                                     IconButton(
                                                         onClick = { pendingDelete = listOf(segmentKey) },
@@ -1173,6 +1238,23 @@ internal fun LibraryScreen(
                                                             tint = MaterialTheme.colorScheme.error,
                                                         )
                                                     }
+                                                }
+                                                if (selectedSegments.size == 1 && segmentKey in selectedSegments) {
+                                                    SingleRecordingActionBar(
+                                                        onTranscribeSelected = {
+                                                            requestTranscription(listOf(segmentKey))
+                                                        },
+                                                        onTranscribeSession = {
+                                                            requestTranscription(
+                                                                selected.segments.map {
+                                                                    SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                                                },
+                                                            )
+                                                        },
+                                                        onExportSelected = { requestExport(listOf(segmentKey)) },
+                                                        onDeleteSelected = { pendingDelete = listOf(segmentKey) },
+                                                        onClearSelection = { selectedSegments = emptySet() },
+                                                    )
                                                 }
                                             }
                                         }
@@ -1394,6 +1476,115 @@ internal fun LibraryScreen(
             },
         ) {
             DateRangePicker(state = dateRangePickerState)
+        }
+    }
+}
+}
+
+@Composable
+private fun MultiSelectionActionBar(
+    selectedCount: Int,
+    onTranscribeSelected: () -> Unit,
+    onTranscribeSession: () -> Unit,
+    onExportSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "$selectedCount recordings selected",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onTranscribeSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Transcribe selected") }
+                OutlinedButton(
+                    onClick = onTranscribeSession,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Transcribe session") }
+                OutlinedButton(
+                    onClick = onExportSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Export selected") }
+                TextButton(
+                    onClick = onDeleteSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("Delete selected") }
+                TextButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Clear selection") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleRecordingActionBar(
+    onTranscribeSelected: () -> Unit,
+    onTranscribeSession: () -> Unit,
+    onExportSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "1 recording selected",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            FilledTonalButton(
+                onClick = onTranscribeSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Transcribe selected") }
+            OutlinedButton(
+                onClick = onTranscribeSession,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Transcribe session") }
+            OutlinedButton(
+                onClick = onExportSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Export selected") }
+            OutlinedButton(
+                onClick = onDeleteSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+            ) { Text("Delete selected") }
+            TextButton(
+                onClick = onClearSelection,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Clear selection") }
         }
     }
 }
