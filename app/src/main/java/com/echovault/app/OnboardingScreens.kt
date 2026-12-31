@@ -72,7 +72,6 @@ import com.echovault.app.capture.CaptureState
 import com.echovault.app.security.AppLockManager
 import java.util.Locale
 import java.io.IOException
-import org.json.JSONObject
 
 @Composable
 internal fun ConsentScreen(onAccept: () -> Unit) {
@@ -340,32 +339,27 @@ internal fun DiagnosticsScreen(
     ) { uri ->
         if (uri != null) {
             try {
-                val contents = JSONObject()
-                    .put("appVersion", BuildConfig.VERSION_NAME)
-                    .put("androidApi", Build.VERSION.SDK_INT)
-                    .put("androidRelease", Build.VERSION.RELEASE)
-                    .put("manufacturer", Build.MANUFACTURER)
-                    .put("deviceModel", Build.MODEL)
-                    .put("captureState", snapshot.state.name)
-                    .put("availableAppStorageBytes", context.filesDir.usableSpace)
-                    .put("microphonePermission", permissionState(context, Manifest.permission.RECORD_AUDIO))
-                    .put(
-                        "notificationPermission",
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val contents = buildDiagnosticsExportJson(
+                    DiagnosticsExportData(
+                        appVersion = BuildConfig.VERSION_NAME,
+                        androidApi = Build.VERSION.SDK_INT,
+                        androidRelease = Build.VERSION.RELEASE,
+                        manufacturer = Build.MANUFACTURER,
+                        deviceModel = Build.MODEL,
+                        captureState = snapshot.state.name,
+                        availableAppStorageBytes = context.filesDir.usableSpace,
+                        microphonePermission = permissionState(context, Manifest.permission.RECORD_AUDIO),
+                        notificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             permissionState(context, Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             "not-required"
                         },
-                    )
-                    .put("recoveryKeyPresent", keysetExists)
-                    .put("appLockEnabled", appLockEnabled)
-                    .put(
-                        "batteryOptimizationRestrictsApp",
-                        !powerManager.isIgnoringBatteryOptimizations(context.packageName),
-                    )
-                    .put("includesAudio", false)
-                    .put("includesTranscriptText", false)
-                    .toString(2)
+                        recoveryKeyPresent = keysetExists,
+                        appLockEnabled = appLockEnabled,
+                        batteryOptimizationRestrictsApp =
+                            !powerManager.isIgnoringBatteryOptimizations(context.packageName),
+                    ),
+                )
                 val output = context.contentResolver.openOutputStream(uri)
                     ?: throw IOException("The selected diagnostics destination is unavailable.")
                 output.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
