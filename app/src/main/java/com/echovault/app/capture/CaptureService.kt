@@ -246,7 +246,7 @@ class CaptureService : Service() {
             "Tap EchoVault to manage capture."
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(com.echovault.app.R.drawable.ic_launcher_foreground)
             .setContentTitle("EchoVault · $stateLabel")
             .setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
