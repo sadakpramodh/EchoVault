@@ -96,6 +96,7 @@ import com.echovault.app.export.ExportSourceGap
 import com.echovault.app.export.ExportSourceSegment
 import com.echovault.app.export.ExportTranscriptSpan
 import com.echovault.app.export.SafExportTarget
+import com.echovault.app.export.SingleFileArchiveExporter
 import com.echovault.app.storage.AudioSegmentEntity
 import com.echovault.app.storage.RecordingBookmarkEntity
 import com.echovault.app.storage.RecordingCatalogRepository
@@ -103,6 +104,7 @@ import com.echovault.app.storage.RecordingGapEntity
 import com.echovault.app.storage.RecordingSessionEntity
 import com.echovault.app.storage.SegmentKey
 import com.echovault.app.storage.SegmentFileState
+import com.echovault.app.settings.EchoVaultPreferences
 import com.echovault.app.Waveform
 import com.echovault.app.WaveformGap
 import com.echovault.app.transcription.InstalledModelRecord
@@ -123,6 +125,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -143,6 +146,12 @@ private data class LibrarySnapshot(
     val transcriptKeys: Set<SegmentKey>,
 )
 
+internal data class LibraryPlaybackTarget(
+    val sessionId: String,
+    val segmentIndex: Int,
+    val positionMillis: Long,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
@@ -151,6 +160,8 @@ internal fun LibraryScreen(
     isCaptureActive: Boolean,
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
+    playbackTarget: LibraryPlaybackTarget?,
+    onPlaybackTargetConsumed: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember(context, crypto) {
@@ -159,12 +170,14 @@ internal fun LibraryScreen(
     val transcriptionQueue = remember(repository) { TranscriptionQueue(repository) }
     val transcriptionWorkScheduler = remember(context) { TranscriptionWorkScheduler(context) }
     val modelStager = remember(context) { ModelImportStager(File(context.filesDir, "models")) }
+    val preferences = remember(context) { EchoVaultPreferences(context) }
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<LibrarySession>>(emptyList()) }
     var transcriptionJobs by remember { mutableStateOf<List<TranscriptionJob>>(emptyList()) }
     var installedModels by remember { mutableStateOf<List<InstalledModelRecord>>(emptyList()) }
     var transcribedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
+    var archivedDays by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSessionId by remember { mutableStateOf<String?>(null) }
     var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
@@ -189,6 +202,7 @@ internal fun LibraryScreen(
     }
     var pendingExportTranscriptsRequested by remember { mutableStateOf(false) }
     var pendingExportM4a by remember { mutableStateOf(false) }
+    var pendingArchiveDate by remember { mutableStateOf<String?>(null) }
     var isPreparingExport by remember { mutableStateOf(false) }
     val dateRangePickerState = rememberDateRangePickerState()
     val folderPicker = rememberLauncherForActivityResult(
@@ -202,46 +216,71 @@ internal fun LibraryScreen(
             val transcripts = pendingExportTranscripts
             val transcriptsRequested = pendingExportTranscriptsRequested
             val includeM4a = pendingExportM4a
+            val archiveDate = pendingArchiveDate
             scope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) {
+                    val completion = withContext(Dispatchers.IO) {
                         val envelope = if (encrypted) {
                             LocalKeyManager(File(context.filesDir, "keys/recording-keyset.json"))
                                 .exportWrappedKeyEnvelope()
                         } else {
                             ByteArray(0)
                         }
-                        ExportManager(
-                            target = SafExportTarget(context, treeUri),
-                            crypto = crypto,
-                            keyEnvelope = envelope,
-                            nowWallTimeMillis = System.currentTimeMillis(),
-                        ).export(segments, gaps, encrypted, includeM4a, transcripts)
-                    }
-                    val m4aStatus = if (result.m4aCopyCount > 0) {
-                        " with ${result.m4aCopyCount} M4A copy/copies"
-                    } else {
-                        ""
-                    }
-                    val transcriptStatus = if (result.transcriptCount > 0) {
-                        " with ${result.transcriptCount} transcript(s) in TXT, SRT, and JSON"
-                    } else if (transcriptsRequested) {
-                        " (no transcripts were available for the selected recordings)"
-                    } else {
-                        ""
+                        if (archiveDate != null) {
+                            val result = SingleFileArchiveExporter(
+                                context = context,
+                                crypto = crypto,
+                                keyEnvelope = envelope,
+                                nowWallTimeMillis = System.currentTimeMillis(),
+                            ).export(
+                                treeUri = treeUri,
+                                archiveName = "EchoVault-$archiveDate-${System.currentTimeMillis()}.zip",
+                                sourceSegments = segments,
+                                sourceGaps = gaps,
+                                encryptedBundle = encrypted,
+                                includeM4aCopy = includeM4a,
+                                sourceTranscripts = transcripts,
+                            )
+                            preferences.markDayArchived(archiveDate)
+                            ("Verified ${result.segmentCount}-segment day archive saved as " +
+                                "${result.fileName} · SHA-256 ${result.sha256}.") to archiveDate
+                        } else {
+                            val result = ExportManager(
+                                target = SafExportTarget(context, treeUri),
+                                crypto = crypto,
+                                keyEnvelope = envelope,
+                                nowWallTimeMillis = System.currentTimeMillis(),
+                            ).export(segments, gaps, encrypted, includeM4a, transcripts)
+                            val m4aStatus = if (result.m4aCopyCount > 0) {
+                                " with ${result.m4aCopyCount} M4A copy/copies"
+                            } else {
+                                ""
+                            }
+                            val transcriptStatus = if (result.transcriptCount > 0) {
+                                " with ${result.transcriptCount} transcript(s) in TXT, SRT, and JSON"
+                            } else if (transcriptsRequested) {
+                                " (no transcripts were available for the selected recordings)"
+                            } else {
+                                ""
+                            }
+                            ("Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
+                                "${result.folderName} · manifest SHA-256 ${result.manifestSha256}.") to null
+                        }
                     }
                     error = null
-                    statusMessage =
-                        "Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
-                        "${result.folderName} · manifest SHA-256 ${result.manifestSha256}."
+                    statusMessage = completion.first
+                    completion.second?.let { archivedDays = archivedDays + it }
+                    pendingArchiveDate = null
                     pendingExportSegments = null
                     pendingExportGaps = emptyList()
                     pendingExportTranscripts = emptyList()
                     pendingExportTranscriptsRequested = false
                     pendingExportM4a = false
+                    pendingArchiveDate = null
                 } catch (exception: Exception) {
                     statusMessage = null
                     error = exception.message ?: "Export failed before verification completed."
+                    pendingArchiveDate = null
                 }
             }
         } else {
@@ -250,6 +289,7 @@ internal fun LibraryScreen(
             pendingExportTranscripts = emptyList()
             pendingExportTranscriptsRequested = false
             pendingExportM4a = false
+            pendingArchiveDate = null
         }
     }
 
@@ -279,6 +319,9 @@ internal fun LibraryScreen(
                 transcriptionJobs = loaded.jobs
                 installedModels = loaded.models
                 transcribedSegments = loaded.transcriptKeys
+                archivedDays = loaded.entries.map { dayLabel(it.session) }
+                    .filter(preferences::isDayArchived)
+                    .toSet()
                 if (selectedSessionId !in loaded.entries.map { it.session.sessionId }) {
                     selectedSessionId = loaded.entries.firstOrNull()?.session?.sessionId
                 }
@@ -386,6 +429,19 @@ internal fun LibraryScreen(
         }
     }
 
+    LaunchedEffect(playbackTarget, entries) {
+        val target = playbackTarget ?: return@LaunchedEffect
+        val entry = entries.firstOrNull { it.session.sessionId == target.sessionId }
+            ?: return@LaunchedEffect
+        val segmentIndex = entry.segments.indexOfFirst { it.segmentIndex == target.segmentIndex }
+        if (segmentIndex >= 0) {
+            selectedSessionId = target.sessionId
+            selectedSegments = emptySet()
+            play(entry, segmentIndex, target.positionMillis)
+            onPlaybackTargetConsumed()
+        }
+    }
+
     fun delete(keys: List<SegmentKey>) {
         pendingDelete = null
         player.pause()
@@ -414,6 +470,7 @@ internal fun LibraryScreen(
             if (segments.isEmpty()) null else entry to segments
         }
         if (selectedEntries.isEmpty()) {
+            pendingArchiveDate = null
             error = "No audio segments were selected for export."
             return
         }
@@ -548,6 +605,11 @@ internal fun LibraryScreen(
                 if (!pickerLaunched) isPreparingExport = false
             }
         }
+    }
+
+    fun requestDayArchive(day: String, keys: List<SegmentKey>) {
+        pendingArchiveDate = day
+        requestExport(keys)
     }
 
     fun requestTranscription(keys: List<SegmentKey>) {
@@ -1338,6 +1400,11 @@ internal fun LibraryScreen(
                     val dayKeys = daySessions.flatMap { entry ->
                         entry.segments.map { SegmentKey(entry.session.sessionId, it.segmentIndex) }
                     }
+                    val dayDurationMillis = daySessions.sumOf { entry ->
+                        entry.segments.sumOf(AudioSegmentEntity::durationMillis)
+                    }
+                    val dayTranscriptCount = dayKeys.count { it in transcribedSegments }
+                    val isArchived = day in archivedDays
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Column(
@@ -1347,6 +1414,13 @@ internal fun LibraryScreen(
                                     day,
                                     modifier = Modifier.padding(bottom = 4.dp),
                                     style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "${daySessions.size} session(s) · ${formatHours(dayDurationMillis)} · " +
+                                        "$dayTranscriptCount/${dayKeys.size} transcribed · " +
+                                        if (isArchived) "Archived" else "Not archived",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1371,6 +1445,15 @@ internal fun LibraryScreen(
                                         onClick = { requestTranscription(dayKeys) },
                                         modifier = Modifier.weight(1f),
                                     ) { Text("Transcribe") }
+                                }
+                                OutlinedButton(
+                                    enabled = dayKeys.isNotEmpty(),
+                                    onClick = { requestDayArchive(day, dayKeys) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Export day as one ZIP archive")
                                 }
                             }
                             daySessions.forEach { entry ->
@@ -1647,6 +1730,16 @@ private fun formatDateTime(
 private fun formatPosition(positionMillis: Long): String {
     val totalSeconds = positionMillis.coerceAtLeast(0) / 1_000
     return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun formatHours(durationMillis: Long): String {
+    val safeDurationMillis = durationMillis.coerceAtLeast(0)
+    if (safeDurationMillis < 3_600_000L) {
+        val minutes = safeDurationMillis / 60_000L +
+            if (safeDurationMillis % 60_000L == 0L) 0 else 1
+        return "$minutes min"
+    }
+    return String.format(Locale.ROOT, "%.1f hr", safeDurationMillis / 3_600_000.0)
 }
 
 private fun utcDateFromMillis(millis: Long): LocalDate =

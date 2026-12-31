@@ -50,6 +50,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,10 +66,13 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Storage
 import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
 import com.echovault.app.security.AppLockManager
 import java.util.Locale
+import java.io.IOException
+import org.json.JSONObject
 
 @Composable
 internal fun ConsentScreen(onAccept: () -> Unit) {
@@ -321,6 +326,7 @@ internal fun DiagnosticsScreen(
     appLockEnabled: Boolean,
     onBack: () -> Unit,
     onOpenBatteryGuide: () -> Unit,
+    onOpenStorageSettings: () -> Unit,
     onConfigurePin: () -> Unit,
     onDisableLock: () -> Unit,
     onOpenTranscriptionBenchmark: (() -> Unit)? = null,
@@ -328,6 +334,49 @@ internal fun DiagnosticsScreen(
     val context = LocalContext.current
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     var confirmDisable by remember { mutableStateOf(false) }
+    var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    val diagnosticsExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val contents = JSONObject()
+                    .put("appVersion", BuildConfig.VERSION_NAME)
+                    .put("androidApi", Build.VERSION.SDK_INT)
+                    .put("androidRelease", Build.VERSION.RELEASE)
+                    .put("manufacturer", Build.MANUFACTURER)
+                    .put("deviceModel", Build.MODEL)
+                    .put("captureState", snapshot.state.name)
+                    .put("availableAppStorageBytes", context.filesDir.usableSpace)
+                    .put("microphonePermission", permissionState(context, Manifest.permission.RECORD_AUDIO))
+                    .put(
+                        "notificationPermission",
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            permissionState(context, Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            "not-required"
+                        },
+                    )
+                    .put("recoveryKeyPresent", keysetExists)
+                    .put("appLockEnabled", appLockEnabled)
+                    .put(
+                        "batteryOptimizationRestrictsApp",
+                        !powerManager.isIgnoringBatteryOptimizations(context.packageName),
+                    )
+                    .put("includesAudio", false)
+                    .put("includesTranscriptText", false)
+                    .toString(2)
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: throw IOException("The selected diagnostics destination is unavailable.")
+                output.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
+                exportStatus = "Diagnostics exported without audio or transcript text."
+            } catch (exception: IOException) {
+                exportStatus = "Diagnostics could not be exported."
+            } catch (exception: SecurityException) {
+                exportStatus = "Android denied access to the selected diagnostics destination."
+            }
+        }
+    }
     Surface(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         color = MaterialTheme.colorScheme.background,
@@ -396,7 +445,24 @@ internal fun DiagnosticsScreen(
                     if (appLockEnabled) "Enabled · PIN and device authentication" else "Disabled",
                 )
             }
+            OutlinedButton(
+                onClick = { diagnosticsExporter.launch("EchoVault-diagnostics.json") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) {
+                Icon(Icons.Outlined.Info, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Export diagnostics")
+            }
+            exportStatus?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenStorageSettings,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                ) {
+                    Icon(Icons.Outlined.Storage, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Storage and privacy settings")
+                }
                 Text("Background behavior", style = MaterialTheme.typography.titleMedium)
                 DiagnosticLine(
                     "Battery optimization",
