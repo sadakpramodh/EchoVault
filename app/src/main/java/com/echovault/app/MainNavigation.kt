@@ -14,6 +14,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +25,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -36,6 +40,9 @@ import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.library.LibraryScreen
+import com.echovault.app.library.LibraryPlaybackTarget
+import com.echovault.app.insights.InsightsScreen
+import com.echovault.app.settings.StorageSettingsScreen
 import com.echovault.app.transcription.ModelManagementScreen
 import com.echovault.app.transcription.TranscriptionScreen
 import kotlinx.coroutines.launch
@@ -106,6 +113,7 @@ internal fun EchoVaultNavigation(
                 onPassphraseConfirmationChanged = onPassphraseConfirmationChanged,
                 onKeyAction = onKeyAction,
                 onOpenDiagnostics = { navController.navigate(DIAGNOSTICS_ROUTE) },
+                onOpenStorageSettings = { navController.navigate(STORAGE_SETTINGS_ROUTE) },
                 onLibraryBlocked = onLibraryBlocked,
                 onOpenModels = { navController.navigate(MODELS_ROUTE) },
             )
@@ -120,6 +128,7 @@ internal fun EchoVaultNavigation(
                 appLockEnabled = appLockEnabled,
                 onBack = { navController.popBackStack() },
                 onOpenBatteryGuide = { navController.navigate(BATTERY_ROUTE) },
+                onOpenStorageSettings = { navController.navigate(STORAGE_SETTINGS_ROUTE) },
                 onConfigurePin = {
                     onClearPinError()
                     navController.navigate(PIN_ROUTE)
@@ -139,6 +148,9 @@ internal fun EchoVaultNavigation(
         }
         composable(BATTERY_ROUTE) {
             BatteryGuideScreen(onBack = { navController.popBackStack() })
+        }
+        composable(STORAGE_SETTINGS_ROUTE) {
+            StorageSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(PIN_ROUTE) {
             PinSetupScreen(
@@ -177,11 +189,13 @@ private fun MainShell(
     onPassphraseConfirmationChanged: (String) -> Unit,
     onKeyAction: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenStorageSettings: () -> Unit,
     onLibraryBlocked: () -> Unit,
     onOpenModels: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { TOP_LEVEL_PAGES })
     val scope = rememberCoroutineScope()
+    var playbackTarget by remember { mutableStateOf<LibraryPlaybackTarget?>(null) }
     val activePage = pagerState.currentPage
     fun moveToPage(page: Int) {
         scope.launch {
@@ -230,6 +244,19 @@ private fun MainShell(
                     },
                     label = { Text("Transcripts") },
                 )
+                NavigationBarItem(
+                    selected = activePage == INSIGHTS_PAGE,
+                    onClick = {
+                        if (keyReady) moveToPage(INSIGHTS_PAGE) else onLibraryBlocked()
+                    },
+                    icon = {
+                        androidx.compose.material3.Icon(
+                            Icons.Outlined.Insights,
+                            contentDescription = null,
+                        )
+                    },
+                    label = { Text("Insights") },
+                )
             }
         },
     ) { contentPadding ->
@@ -263,6 +290,8 @@ private fun MainShell(
                         isCaptureActive = snapshot.state == com.echovault.app.capture.CaptureState.RECORDING,
                         onBack = { moveToPage(RECORD_PAGE) },
                         onOpenModels = onOpenModels,
+                        playbackTarget = playbackTarget,
+                        onPlaybackTargetConsumed = { playbackTarget = null },
                     )
                 } else {
                     LockedLibraryPrompt()
@@ -273,6 +302,20 @@ private fun MainShell(
                         isCaptureActive = snapshot.state in ACTIVE_CAPTURE_STATES,
                         onBack = { moveToPage(RECORD_PAGE) },
                         onOpenModels = onOpenModels,
+                    )
+                } else {
+                    LockedLibraryPrompt()
+                }
+                INSIGHTS_PAGE -> if (keyReady && crypto != null) {
+                    InsightsScreen(
+                        crypto = crypto,
+                        isCaptureActive = snapshot.state in ACTIVE_CAPTURE_STATES,
+                        onBack = { moveToPage(RECORD_PAGE) },
+                        onOpenStorageSettings = onOpenStorageSettings,
+                        onPlayMoment = { target ->
+                            playbackTarget = target
+                            moveToPage(LIBRARY_PAGE)
+                        },
                     )
                 } else {
                     LockedLibraryPrompt()
@@ -298,13 +341,15 @@ private fun LockedLibraryPrompt() {
 private const val HOME_ROUTE = "home"
 private const val DIAGNOSTICS_ROUTE = "diagnostics"
 private const val BATTERY_ROUTE = "battery"
+private const val STORAGE_SETTINGS_ROUTE = "storage-settings"
 private const val PIN_ROUTE = "pin"
 private const val MODELS_ROUTE = "models"
 private const val TRANSCRIPTION_BENCHMARK_ROUTE = "transcription-benchmark"
-private const val TOP_LEVEL_PAGES = 3
+private const val TOP_LEVEL_PAGES = 4
 private const val RECORD_PAGE = 0
 private const val LIBRARY_PAGE = 1
 private const val TRANSCRIPTS_PAGE = 2
+private const val INSIGHTS_PAGE = 3
 private const val NAV_TRANSITION_MILLIS = 220
 
 private val ACTIVE_CAPTURE_STATES = setOf(
