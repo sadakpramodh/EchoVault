@@ -24,6 +24,7 @@ internal class AudioCaptureEngine(
     context: Context,
     private val onProgress: (CaptureSnapshot) -> Unit,
     private val onFailure: (Exception) -> Unit,
+    private val onCaptureEvent: (CaptureEventType, CaptureEventReason?) -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val recordingsDirectory = File(appContext.filesDir, "sessions")
@@ -159,18 +160,55 @@ internal class AudioCaptureEngine(
         }
     }
 
-    fun recordServiceDestroyedInterruption() {
-        val now = SystemClock.elapsedRealtimeNanos()
+    fun interruptForFailure(
+        eventReason: CaptureEventReason,
+        gapReason: RecordingGapReason,
+        lastAudioFrameElapsedRealtimeMillis: Long,
+    ) {
+        val nowElapsedRealtimeMillis = SystemClock.elapsedRealtime()
+        val gapStartMillis = lastAudioFrameElapsedRealtimeMillis
+            .takeIf { it > 0 }
+            ?.coerceAtMost(nowElapsedRealtimeMillis)
+            ?: nowElapsedRealtimeMillis
         gapTracker?.recordInterval(
-            reason = RecordingGapReason.KILLED,
-            detectedBy = "capture_service_destroyed",
-            startElapsedRealtimeNanos = now,
-            endElapsedRealtimeNanos = now,
+            reason = gapReason,
+            detectedBy = when (eventReason) {
+                CaptureEventReason.AUDIO_STALL -> "capture_stall_watchdog"
+                CaptureEventReason.FOREGROUND_STATUS_LOST -> "foreground_service_watchdog"
+                else -> "capture_service_failure"
+            },
+            startElapsedRealtimeNanos = gapStartMillis * NANOS_PER_MILLISECOND,
+            endElapsedRealtimeNanos = nowElapsedRealtimeMillis * NANOS_PER_MILLISECOND,
             recovered = false,
         )
+        onCaptureEvent(CaptureEventType.GAP, eventReason)
+        markRecoveryNeeded(IOException("Capture was interrupted before the session could be stopped normally."))
+        try {
+            finishCurrentRun()
+        } catch (exception: Exception) {
+            markRecoveryNeeded(exception)
+            throw exception
+        }
+    }
+
+    fun forceStop(): Boolean {
+        val pipeline = activePipeline ?: return true
+        val stopped = try {
+            pipeline.abort()
+        } catch (exception: Exception) {
+            onCaptureEvent(CaptureEventType.FAILED, CaptureEventReason.UNKNOWN_FAILURE)
+            false
+        }
+        if (stopped) {
+            lastProgress = pipeline.progress()
+            activePipeline = null
+            markRecoveryNeeded(IOException("Capture was forcibly stopped after an interruption."))
+        }
+        return stopped
     }
 
     fun close() {
+        check(forceStop()) { "Microphone capture could not be stopped safely." }
         gapPersistence.shutdown()
         try {
             gapPersistence.awaitTermination(GAP_PERSISTENCE_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -204,6 +242,9 @@ internal class AudioCaptureEngine(
             storageWarning = activeProgress?.storageWarning ?: lastProgress.storageWarning,
             detail = detail,
             liveWaveform = activeProgress?.liveWaveform ?: lastProgress.liveWaveform,
+            lastAudioFrameElapsedRealtimeMillis =
+                activeProgress?.lastAudioFrameElapsedRealtimeMillis
+                    ?: lastProgress.lastAudioFrameElapsedRealtimeMillis,
         )
     }
 
@@ -241,6 +282,7 @@ internal class AudioCaptureEngine(
                     endElapsedRealtimeNanos = endNanos,
                     recovered = true,
                 )
+                onCaptureEvent(CaptureEventType.GAP, CaptureEventReason.FRAME_GAP)
             },
             onSegmentFinalized = catalog::persistSegment,
             onProgress = {
@@ -258,7 +300,7 @@ internal class AudioCaptureEngine(
             onProgress(snapshot(CaptureState.RECORDING))
         } catch (exception: Exception) {
             reportInterruption(exception)
-            activePipeline = null
+            if (pipeline.abort()) activePipeline = null
             throw exception
         }
     }
@@ -301,11 +343,11 @@ internal class AudioCaptureEngine(
             lastProgress = exception.progress
             reportInterruption(exception)
             accumulate(exception.progress)
-            activePipeline = null
+            if (pipeline.abort()) activePipeline = null
             throw exception
         } catch (exception: Exception) {
             reportInterruption(exception)
-            activePipeline = null
+            if (pipeline.abort()) activePipeline = null
             throw exception
         }
     }
@@ -334,10 +376,22 @@ internal class AudioCaptureEngine(
         val now = SystemClock.elapsedRealtimeNanos()
         if (active) {
             gapTracker?.begin(reason, detectedBy, now)
+            onCaptureEvent(CaptureEventType.GAP, eventReason(reason))
         } else {
             val recovered = persistedStateMachine?.state == PersistedSessionState.RECORDING
             gapTracker?.end(reason, recovered, now)
+            onCaptureEvent(CaptureEventType.GAP, eventReason(reason))
         }
+    }
+
+    private fun eventReason(reason: RecordingGapReason): CaptureEventReason = when (reason) {
+        RecordingGapReason.SILENCED -> CaptureEventReason.SILENCED
+        RecordingGapReason.STORAGE -> CaptureEventReason.STORAGE_LOW
+        RecordingGapReason.PERMISSION -> CaptureEventReason.MICROPHONE_PERMISSION
+        RecordingGapReason.CALL,
+        RecordingGapReason.KILLED,
+        RecordingGapReason.UNKNOWN,
+        -> CaptureEventReason.UNKNOWN_FAILURE
     }
 
     @Synchronized
@@ -382,6 +436,7 @@ internal class AudioCaptureEngine(
     }
 
     private companion object {
+        const val NANOS_PER_MILLISECOND = 1_000_000L
         const val NANOS_PER_SECOND = 1_000_000_000L
         const val GAP_PERSISTENCE_SHUTDOWN_TIMEOUT_SECONDS = 5L
     }

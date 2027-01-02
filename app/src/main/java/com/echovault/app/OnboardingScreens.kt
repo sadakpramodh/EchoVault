@@ -69,7 +69,9 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
 import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
+import com.echovault.app.capture.CaptureEventLog
 import com.echovault.app.security.AppLockManager
+import java.io.File
 import java.util.Locale
 import java.io.IOException
 
@@ -358,6 +360,9 @@ internal fun DiagnosticsScreen(
                         appLockEnabled = appLockEnabled,
                         batteryOptimizationRestrictsApp =
                             !powerManager.isIgnoringBatteryOptimizations(context.packageName),
+                        captureEvents = CaptureEventLog(
+                            File(context.filesDir, "capture-events.jsonl"),
+                        ).readRecent(),
                     ),
                 )
                 val output = context.contentResolver.openOutputStream(uri)
@@ -598,7 +603,7 @@ internal fun BatteryGuideScreen(onBack: () -> Unit) {
             BatteryStep(
                 "03",
                 "Check device-specific controls",
-                "On iQOO or Vivo, look for Auto-start or Background power consumption under Settings > Apps or Battery. Menu names vary; EchoVault cannot change these settings automatically.",
+                "On iQOO or Vivo, look under Settings > Apps > EchoVault > Battery for Allow background activity, High background power consumption, or Auto-start. Menu names vary; EchoVault cannot change these settings automatically.",
             )
             BatteryStep("04", "Keep the capture notice visible", "The ongoing Android notification indicates that recording is active.")
             BatteryStep("05", "Test before relying on it", "Make a short user-started recording with the screen off, then inspect Diagnostics for gaps.")

@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.ActivityManager
+import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -16,8 +19,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.echovault.app.MainActivity
+import com.echovault.app.storage.RecordingGapReason
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class CaptureService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -38,6 +44,54 @@ class CaptureService : Service() {
 
     private var serviceDetail: String? = null
     private var lastNotificationUpdateElapsedMillis = 0L
+    private val eventLog by lazy { CaptureEventLog(File(filesDir, CAPTURE_EVENT_LOG_FILE)) }
+
+    @Volatile
+    private var pendingFailure: Exception? = null
+
+    @Volatile
+    private var pendingFailureReason: CaptureEventReason = CaptureEventReason.UNKNOWN_FAILURE
+
+    private var failureInterruptionPrepared = false
+
+    private val captureWatchdog = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            when (stateMachine.state) {
+                CaptureState.RECORDING -> {
+                    if (!isMicrophoneForegroundService()) {
+                        commands.execute {
+                            failCapture(
+                                IllegalStateException("Microphone foreground service status was lost."),
+                                CaptureEventReason.FOREGROUND_STATUS_LOST,
+                            )
+                        }
+                        return
+                    }
+                    val lastFrame = engine?.snapshot(CaptureState.RECORDING)
+                        ?.lastAudioFrameElapsedRealtimeMillis ?: 0
+                    if (CaptureHealthPolicy.isAudioStalled(
+                            state = CaptureState.RECORDING,
+                            lastAudioFrameElapsedRealtimeMillis = lastFrame,
+                            nowElapsedRealtimeMillis = SystemClock.elapsedRealtime(),
+                        )
+                    ) {
+                        commands.execute {
+                            failCapture(
+                                IllegalStateException("Microphone input stalled."),
+                                CaptureEventReason.AUDIO_STALL,
+                            )
+                        }
+                        return
+                    }
+                }
+                else -> Unit
+            }
+            if (stateMachine.state in ACTIVE_STATES) {
+                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MILLIS)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -48,12 +102,17 @@ class CaptureService : Service() {
                 mainHandler.post { publishSnapshot() }
             },
             onFailure = { exception ->
-                if (!destroyed) commands.execute { failCapture(exception) }
+                if (!destroyed) commands.execute { failCapture(exception, failureReason(exception)) }
             },
+            onCaptureEvent = ::recordEvent,
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (pendingFailure != null) {
+            if (intent?.action == ACTION_STOP) commands.execute(::attemptFailureCleanup)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_START -> startForegroundCapture(startId)
             ACTION_PAUSE -> commands.execute { pauseCapture() }
@@ -70,35 +129,67 @@ class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        recordEvent(CaptureEventType.TASK_REMOVED)
         Log.i(TAG, "App task removed; foreground capture remains independent of the activity.")
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         destroyed = true
+        mainHandler.removeCallbacks(captureWatchdog)
         if (stateMachine.state in ACTIVE_STATES) {
             stateMachine.transition(CaptureEvent.INTERRUPTED)
             serviceDetail = "Capture service stopped unexpectedly. The interrupted recording was preserved for recovery."
             publishSnapshot()
-            commands.execute {
+            postRecoveryNotification()
+            recordEvent(CaptureEventType.SERVICE_DESTROYED, CaptureEventReason.SERVICE_DESTROYED)
+            val cleanup = commands.submit {
+                val lastFrame = engine?.snapshot(CaptureState.INTERRUPTED)
+                    ?.lastAudioFrameElapsedRealtimeMillis ?: 0
                 try {
-                    engine?.recordServiceDestroyedInterruption()
-                    engine?.stop()
+                    engine?.interruptForFailure(
+                        eventReason = CaptureEventReason.SERVICE_DESTROYED,
+                        gapReason = RecordingGapReason.KILLED,
+                        lastAudioFrameElapsedRealtimeMillis = lastFrame,
+                    )
                 } catch (_: Exception) {
-                    // The interruption is already visible; preserve any files that could not be finalized.
+                    // Recovery metadata is preserved even when finalization fails.
                 } finally {
-                    engine?.close()
+                    if (engine?.forceStop() == true) {
+                        engine?.close()
+                    } else {
+                        Log.e(TAG, "Capture teardown remained active during service destruction.")
+                    }
                 }
             }
+            commands.shutdown()
+            try {
+                cleanup.get(DESTROY_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                commands.shutdownNow()
+                Log.e(TAG, "Capture cleanup did not finish before service destruction.")
+            }
         } else {
-            engine?.close()
+            try {
+                engine?.close()
+            } catch (exception: Exception) {
+                Log.e(TAG, "Capture engine close failed: ${exception.javaClass.simpleName}")
+            }
         }
         commands.shutdown()
         super.onDestroy()
     }
 
     private fun startForegroundCapture(startId: Int) {
-        if (stateMachine.state in ACTIVE_STATES) return
+        if (stateMachine.state in ACTIVE_STATES) {
+            if (!isMicrophoneForegroundService()) {
+                failCapture(
+                    IllegalStateException("Microphone foreground service status was lost."),
+                    CaptureEventReason.FOREGROUND_STATUS_LOST,
+                )
+            }
+            return
+        }
         try {
             stateMachine.transition(CaptureEvent.START_REQUESTED)
             serviceDetail = null
@@ -115,18 +206,23 @@ class CaptureService : Service() {
                 },
             )
             foregroundActive = true
+            mainHandler.removeCallbacks(captureWatchdog)
+            mainHandler.postDelayed(captureWatchdog, WATCHDOG_INTERVAL_MILLIS)
             commands.execute {
                 try {
+                    if (!isMicrophoneForegroundService()) {
+                        throw IllegalStateException("Android did not retain microphone foreground service status.")
+                    }
                     engine?.start() ?: throw IllegalStateException("Capture engine is unavailable.")
                     stateMachine.transition(CaptureEvent.CAPTURE_STARTED)
+                    recordEvent(CaptureEventType.STARTED, CaptureEventReason.USER_ACTION)
                     publishSnapshot()
                 } catch (exception: Exception) {
-                    failCapture(exception)
+                    failCapture(exception, failureReason(exception))
                 }
             }
         } catch (exception: Exception) {
-            failCapture(exception)
-            stopSelf(startId)
+            failCapture(exception, failureReason(exception))
         }
     }
 
@@ -139,9 +235,10 @@ class CaptureService : Service() {
             engine?.pause() ?: throw IllegalStateException("Capture engine is unavailable.")
             serviceDetail = null
             stateMachine.transition(CaptureEvent.PAUSE_COMPLETED)
+            recordEvent(CaptureEventType.PAUSED, CaptureEventReason.USER_ACTION)
             publishSnapshot()
         } catch (exception: Exception) {
-            failCapture(exception)
+            failCapture(exception, failureReason(exception))
         }
     }
 
@@ -153,9 +250,10 @@ class CaptureService : Service() {
             publishSnapshot()
             engine?.resume() ?: throw IllegalStateException("Capture engine is unavailable.")
             stateMachine.transition(CaptureEvent.CAPTURE_STARTED)
+            recordEvent(CaptureEventType.RESUMED, CaptureEventReason.USER_ACTION)
             publishSnapshot()
         } catch (exception: Exception) {
-            failCapture(exception)
+            failCapture(exception, failureReason(exception))
         }
     }
 
@@ -169,39 +267,168 @@ class CaptureService : Service() {
             engine?.stop() ?: throw IllegalStateException("Capture engine is unavailable.")
             serviceDetail = null
             stateMachine.transition(CaptureEvent.STOP_COMPLETED)
+            recordEvent(CaptureEventType.STOPPED, CaptureEventReason.USER_ACTION)
             publishSnapshot()
             Log.i(TAG, "Stop finalized; serviceState=${stateMachine.state}")
+            mainHandler.removeCallbacks(captureWatchdog)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             foregroundActive = false
             stopSelf()
         } catch (exception: Exception) {
-            failCapture(exception)
+            failCapture(exception, failureReason(exception))
         }
     }
 
-    private fun failCapture(exception: Exception) {
-        Log.e(TAG, "Capture command failed.", exception)
-        if (stateMachine.state in ACTIVE_STATES) {
-            stateMachine.transition(CaptureEvent.FAILED)
+    private fun failCapture(
+        exception: Exception,
+        reason: CaptureEventReason,
+    ) {
+        if (destroyed || pendingFailure != null) return
+        pendingFailure = exception
+        pendingFailureReason = reason
+        failureInterruptionPrepared = false
+        recordEvent(CaptureEventType.FAILED, reason)
+        if (stateMachine.state in ACTIVE_STATES && stateMachine.state != CaptureState.STOPPING) {
+            stateMachine.transition(CaptureEvent.STOP_REQUESTED)
         }
-        serviceDetail = buildString {
-            append("Capture stopped: ")
-            append(exception.message ?: "an audio or storage error occurred")
-            append(". Unfinished segments will be checked for recovery the next time you start recording.")
+        serviceDetail = "Capture interruption detected. Stopping microphone and preserving recovery data."
+        publishSnapshot()
+        commands.execute(::attemptFailureCleanup)
+    }
+
+    private fun attemptFailureCleanup() {
+        val exception = pendingFailure ?: return
+        val reason = pendingFailureReason
+        if (!failureInterruptionPrepared) {
+            failureInterruptionPrepared = true
+            val lastFrame = engine?.snapshot(CaptureState.STOPPING)
+                ?.lastAudioFrameElapsedRealtimeMillis ?: 0
+            try {
+                engine?.interruptForFailure(
+                    eventReason = reason,
+                    gapReason = gapReason(reason),
+                    lastAudioFrameElapsedRealtimeMillis = lastFrame,
+                )
+            } catch (stopException: Exception) {
+                exception.addSuppressed(stopException)
+            }
         }
-        try {
-            engine?.stop()
+
+        val engineStopped = try {
+            engine?.forceStop() ?: true
         } catch (stopException: Exception) {
             exception.addSuppressed(stopException)
+            false
         }
-        publishSnapshot()
-        val finalSnapshot = CaptureStatusStore.snapshot.value
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(finalSnapshot))
-        if (foregroundActive) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-            foregroundActive = false
+        if (!engineStopped) {
+            serviceDetail = "Capture is still stopping. Keep this notification visible; teardown will retry."
+            publishSnapshot()
+            mainHandler.postDelayed(
+                { if (!destroyed) commands.execute(::attemptFailureCleanup) },
+                FAILURE_CLEANUP_RETRY_MILLIS,
+            )
+            return
         }
-        stopSelf()
+
+        try {
+            engine?.close()
+        } catch (closeException: Exception) {
+            exception.addSuppressed(closeException)
+        }
+        mainHandler.post {
+            if (destroyed) return@post
+            if (stateMachine.state != CaptureState.FAILED) {
+                if (stateMachine.state in ACTIVE_STATES && stateMachine.state != CaptureState.STOPPING) {
+                    stateMachine.transition(CaptureEvent.STOP_REQUESTED)
+                }
+                if (stateMachine.state != CaptureState.FAILED) {
+                    stateMachine.transition(CaptureEvent.FAILED)
+                }
+            }
+            serviceDetail = "Recording stopped after an interruption. Tap EchoVault to review recovery and start again."
+            publishSnapshot()
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(CaptureStatusStore.snapshot.value))
+            mainHandler.removeCallbacks(captureWatchdog)
+            if (foregroundActive) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                foregroundActive = false
+            }
+            stopSelf()
+        }
+    }
+
+    @SuppressLint("ServiceCast")
+    private fun isMicrophoneForegroundService(): Boolean {
+        if (!foregroundActive) return false
+        val serviceInfo = try {
+            getSystemService(ActivityManager::class.java)
+                ?.getRunningServices(MAX_RUNNING_SERVICES)
+                ?.firstOrNull { it.service == ComponentName(this, javaClass) }
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        val microphoneTypeDeclared = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0
+        return CaptureHealthPolicy.hasMicrophoneForegroundStatus(
+            localForegroundActive = foregroundActive,
+            frameworkForeground = serviceInfo.foreground,
+            microphoneTypeDeclared = microphoneTypeDeclared,
+        )
+    }
+
+    private fun recordEvent(type: CaptureEventType, reason: CaptureEventReason? = null) {
+        try {
+            commands.execute {
+                try {
+                    eventLog.append(type, reason)
+                } catch (exception: Exception) {
+                    Log.w(TAG, "Capture event could not be persisted: ${exception.javaClass.simpleName}")
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            Log.w(TAG, "Capture event was skipped after service shutdown.")
+        }
+    }
+
+    private fun failureReason(exception: Exception): CaptureEventReason {
+        val cause = if (exception is CapturePipelineException) exception.cause else exception
+        return when (cause) {
+            is CaptureInterruptionException -> when (cause.reason) {
+                RecordingGapReason.PERMISSION -> CaptureEventReason.MICROPHONE_PERMISSION
+                RecordingGapReason.STORAGE -> CaptureEventReason.STORAGE_LOW
+                else -> CaptureEventReason.UNKNOWN_FAILURE
+            }
+            is SecurityException -> CaptureEventReason.MICROPHONE_PERMISSION
+            else -> CaptureEventReason.UNKNOWN_FAILURE
+        }
+    }
+
+    private fun gapReason(reason: CaptureEventReason): RecordingGapReason = when (reason) {
+        CaptureEventReason.FOREGROUND_STATUS_LOST,
+        CaptureEventReason.SERVICE_DESTROYED,
+        -> RecordingGapReason.KILLED
+        CaptureEventReason.MICROPHONE_PERMISSION -> RecordingGapReason.PERMISSION
+        CaptureEventReason.STORAGE_LOW -> RecordingGapReason.STORAGE
+        CaptureEventReason.AUDIO_STALL,
+        CaptureEventReason.AUDIO_READ_FAILURE,
+        CaptureEventReason.FRAME_GAP,
+        CaptureEventReason.SILENCED,
+        CaptureEventReason.ENCODER_FAILURE,
+        CaptureEventReason.UNKNOWN_FAILURE,
+        CaptureEventReason.USER_ACTION,
+        -> RecordingGapReason.UNKNOWN
+    }
+
+    private fun postRecoveryNotification() {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(com.echovault.app.R.drawable.ic_launcher_foreground)
+            .setContentTitle("EchoVault · Recording interrupted")
+            .setContentText("Tap EchoVault to review recovery. Recording will not restart automatically.")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setAutoCancel(true)
+            .setContentIntent(activityPendingIntent())
+            .build()
+        notificationManager.notify(RECOVERY_NOTIFICATION_ID, notification)
     }
 
     private fun publishSnapshot() {
@@ -328,6 +555,12 @@ class CaptureService : Service() {
         private const val REQUEST_RESUME = 1004
         private const val REQUEST_STOP = 1005
         private const val NOTIFICATION_UPDATE_INTERVAL_MILLIS = 1_000L
+        private const val WATCHDOG_INTERVAL_MILLIS = 5_000L
+        private const val FAILURE_CLEANUP_RETRY_MILLIS = 5_000L
+        private const val DESTROY_CLEANUP_TIMEOUT_SECONDS = 40L
+        private const val RECOVERY_NOTIFICATION_ID = 1006
+        private const val CAPTURE_EVENT_LOG_FILE = "capture-events.jsonl"
+        private const val MAX_RUNNING_SERVICES = 64
 
         private val ACTIVE_STATES = setOf(
             CaptureState.STARTING,

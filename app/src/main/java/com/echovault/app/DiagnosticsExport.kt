@@ -1,5 +1,7 @@
 package com.echovault.app
 
+import com.echovault.app.capture.CaptureEventRecord
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class DiagnosticsExportData(
@@ -15,6 +17,7 @@ internal data class DiagnosticsExportData(
     val recoveryKeyPresent: Boolean,
     val appLockEnabled: Boolean,
     val batteryOptimizationRestrictsApp: Boolean,
+    val captureEvents: List<CaptureEventRecord> = emptyList(),
 )
 
 /**
@@ -34,6 +37,20 @@ internal fun buildDiagnosticsExportJson(data: DiagnosticsExportData): String =
         .put("recoveryKeyPresent", data.recoveryKeyPresent)
         .put("appLockEnabled", data.appLockEnabled)
         .put("batteryOptimizationRestrictsApp", data.batteryOptimizationRestrictsApp)
+        .put(
+            "captureEvents",
+            JSONArray().apply {
+                data.captureEvents.forEach { event ->
+                    put(
+                        JSONObject()
+                            .put("wallTimeMillis", event.wallTimeMillis)
+                            .put("elapsedRealtimeMillis", event.elapsedRealtimeMillis)
+                            .put("event", event.type.name)
+                            .apply { event.reason?.let { put("reason", it.name) } },
+                    )
+                }
+            },
+        )
         .put("includesAudio", false)
         .put("includesTranscriptText", false)
         .toString(2)

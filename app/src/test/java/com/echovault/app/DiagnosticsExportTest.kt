@@ -1,8 +1,12 @@
 package com.echovault.app
 
+import com.echovault.app.capture.CaptureEventReason
+import com.echovault.app.capture.CaptureEventRecord
+import com.echovault.app.capture.CaptureEventType
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +30,14 @@ class DiagnosticsExportTest {
                     recoveryKeyPresent = true,
                     appLockEnabled = false,
                     batteryOptimizationRestrictsApp = true,
+                    captureEvents = listOf(
+                        CaptureEventRecord(
+                            wallTimeMillis = 123,
+                            elapsedRealtimeMillis = 45,
+                            type = CaptureEventType.GAP,
+                            reason = CaptureEventReason.AUDIO_STALL,
+                        ),
+                    ),
                 ),
             ),
         )
@@ -44,6 +56,7 @@ class DiagnosticsExportTest {
                 "recoveryKeyPresent",
                 "appLockEnabled",
                 "batteryOptimizationRestrictsApp",
+                "captureEvents",
                 "includesAudio",
                 "includesTranscriptText",
             ),
@@ -55,5 +68,11 @@ class DiagnosticsExportTest {
         assertFalse(exported.has("recordingTimestamp"))
         assertFalse(exported.has("audio"))
         assertFalse(exported.has("transcript"))
+        val events = exported.getJSONArray("captureEvents")
+        assertEquals(1, events.length())
+        assertEquals("GAP", events.getJSONObject(0).getString("event"))
+        assertEquals("AUDIO_STALL", events.getJSONObject(0).getString("reason"))
+        assertTrue(events.toString().contains("elapsedRealtimeMillis"))
+        assertFalse(events.toString().contains("sessionId"))
     }
 }

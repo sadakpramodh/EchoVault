@@ -2,6 +2,7 @@ package com.echovault.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -89,6 +90,8 @@ internal fun RecorderScreen(
     var availableStorageBytes by remember { mutableStateOf<Long?>(null) }
     var batteryOptimizationRestricted by remember { mutableStateOf<Boolean?>(null) }
     var batterySettingsError by remember { mutableStateOf<String?>(null) }
+    val vivoDevice = Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
+        Build.BRAND.equals("iQOO", ignoreCase = true)
     LaunchedEffect(context) {
         while (true) {
             try {
@@ -148,14 +151,23 @@ internal fun RecorderScreen(
             ReliabilityCard(
                 restricted = batteryOptimizationRestricted,
                 error = batterySettingsError,
+                vivoDevice = vivoDevice,
                 onOpenSettings = {
                     try {
-                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        val settingsIntent = if (vivoDevice) {
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                        } else {
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        }
+                        context.startActivity(settingsIntent)
                         batterySettingsError = null
                     } catch (_: ActivityNotFoundException) {
-                        batterySettingsError = "Battery optimization settings could not be opened."
+                        batterySettingsError = "The relevant battery settings could not be opened."
                     } catch (_: SecurityException) {
-                        batterySettingsError = "Android denied access to battery optimization settings."
+                        batterySettingsError = "Android denied access to the battery settings."
                     }
                 },
             )
@@ -319,6 +331,7 @@ private fun RecordingCapacityCard(availableBytes: Long?) {
 private fun ReliabilityCard(
     restricted: Boolean?,
     error: String?,
+    vivoDevice: Boolean,
     onOpenSettings: () -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
@@ -350,13 +363,22 @@ private fun ReliabilityCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (vivoDevice) {
+                        Text(
+                            "On vivo/iQOO, also allow background activity or high background power " +
+                                "consumption for EchoVault under Settings > Apps > EchoVault > Battery. " +
+                                "Menu names vary by OS version.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             OutlinedButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Text("Open battery settings")
+                Text(if (vivoDevice) "Open EchoVault app settings" else "Open battery settings")
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text(
