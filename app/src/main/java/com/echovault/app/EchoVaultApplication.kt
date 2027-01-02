@@ -3,6 +3,10 @@ package com.echovault.app
 import android.app.Application
 import android.util.Log
 import com.echovault.app.crypto.LocalKeyManager
+import com.echovault.app.settings.EchoVaultPreferences
+import com.echovault.app.settings.DailyTranscriptExportScheduler
+import com.echovault.app.settings.RetentionWorkScheduler
+import com.echovault.app.settings.ScheduledCapturePromptScheduler
 import com.echovault.app.storage.AudioSegmentEntity
 import com.echovault.app.storage.RecordingCatalogRepository
 import com.echovault.app.transcription.AutomaticTranscriptionCatalogObserver
@@ -29,6 +33,20 @@ class EchoVaultApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            val preferences = EchoVaultPreferences(this)
+            if (preferences.retentionDays() != null) {
+                RetentionWorkScheduler(this).schedule()
+            }
+            if (preferences.dailyTranscriptExportEnabled()) {
+                DailyTranscriptExportScheduler(this).schedule()
+            }
+            if (preferences.scheduledDailyPromptEnabled()) {
+                ScheduledCapturePromptScheduler(this).schedule()
+            }
+        } catch (exception: Exception) {
+            Log.e(TAG, "Retention work could not be scheduled: ${exception.javaClass.simpleName}")
+        }
         startAutomaticTranscriptionObserver()
     }
 

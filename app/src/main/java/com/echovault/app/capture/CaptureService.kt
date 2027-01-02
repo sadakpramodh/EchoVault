@@ -69,6 +69,11 @@ class CaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "App task removed; foreground capture remains independent of the activity.")
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         destroyed = true
         if (stateMachine.state in ACTIVE_STATES) {
@@ -241,7 +246,7 @@ class CaptureService : Service() {
             "Tap EchoVault to manage capture."
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(com.echovault.app.R.drawable.ic_launcher_foreground)
             .setContentTitle("EchoVault · $stateLabel")
             .setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

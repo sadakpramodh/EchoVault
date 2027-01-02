@@ -1,5 +1,11 @@
 package com.echovault.app
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +29,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,13 +40,22 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -49,6 +65,8 @@ import androidx.compose.ui.unit.sp
 import com.echovault.app.capture.CaptureConfig
 import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
+import com.echovault.app.capture.estimateRecordingCapacity
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun RecorderScreen(
@@ -67,6 +85,25 @@ internal fun RecorderScreen(
     onPassphraseConfirmationChanged: (String) -> Unit,
     onKeyAction: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var availableStorageBytes by remember { mutableStateOf<Long?>(null) }
+    var batteryOptimizationRestricted by remember { mutableStateOf<Boolean?>(null) }
+    var batterySettingsError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(context) {
+        while (true) {
+            try {
+                availableStorageBytes = android.os.StatFs(context.filesDir.absolutePath).availableBytes
+                val powerManager = context.getSystemService(PowerManager::class.java)
+                batteryOptimizationRestricted =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    !powerManager.isIgnoringBatteryOptimizations(context.packageName)
+            } catch (_: Exception) {
+                availableStorageBytes = null
+                batteryOptimizationRestricted = null
+            }
+            delay(STORAGE_REFRESH_INTERVAL_MILLIS)
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier
@@ -107,6 +144,21 @@ internal fun RecorderScreen(
             }
 
             RecordingHero(snapshot)
+            RecordingCapacityCard(availableStorageBytes)
+            ReliabilityCard(
+                restricted = batteryOptimizationRestricted,
+                error = batterySettingsError,
+                onOpenSettings = {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        batterySettingsError = null
+                    } catch (_: ActivityNotFoundException) {
+                        batterySettingsError = "Battery optimization settings could not be opened."
+                    } catch (_: SecurityException) {
+                        batterySettingsError = "Android denied access to battery optimization settings."
+                    }
+                },
+            )
 
             if (!keyReady) {
                 RecoveryKeyCard(
@@ -132,7 +184,11 @@ internal fun RecorderScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Outlined.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text(warning, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text(
+                            warning,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
                     }
                 }
             }
@@ -141,7 +197,9 @@ internal fun RecorderScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Text(
                         detail,
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(16.dp).semantics {
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -217,6 +275,100 @@ internal fun RecorderScreen(
 }
 
 @Composable
+private fun RecordingCapacityCard(availableBytes: Long?) {
+    val context = LocalContext.current
+    val capacity = availableBytes?.let(::estimateRecordingCapacity)
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Outlined.Storage,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Recording storage",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (capacity == null) {
+                        "Available space could not be checked."
+                    } else {
+                        val estimate = if (capacity.estimatedHoursRemaining == 0L) {
+                            "less than 1 hour"
+                        } else {
+                            "about ${capacity.estimatedHoursRemaining} hours"
+                        }
+                        "${Formatter.formatShortFileSize(context, capacity.availableBytes)} free · " +
+                            "$estimate at current audio settings"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReliabilityCard(
+    restricted: Boolean?,
+    error: String?,
+    onOpenSettings: () -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.BatteryChargingFull,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column {
+                    Text(
+                        "Recording reliability",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when (restricted) {
+                            true -> "Battery optimization may restrict background capture."
+                            false -> "Battery optimization is not restricting EchoVault."
+                            null -> "Battery optimization status is unavailable."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text("Open battery settings")
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text(
+                "Android still controls background limits. EchoVault does not request a battery exemption.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun RecordingHero(snapshot: CaptureSnapshot) {
     val state = snapshot.state
     val active = state == CaptureState.RECORDING
@@ -249,6 +401,10 @@ private fun RecordingHero(snapshot: CaptureSnapshot) {
                     Icon(Icons.Outlined.Mic, contentDescription = null, tint = color)
                     Text(
                         captureStateLabel(state),
+                        modifier = Modifier.semantics {
+                            contentDescription = "Recording status: ${captureStateLabel(state)}"
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = color,
@@ -276,18 +432,17 @@ private fun RecordingHero(snapshot: CaptureSnapshot) {
                 letterSpacing = (-1).sp,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics {
-                    contentDescription = "Captured duration ${formatElapsed(capturedSeconds)}"
+                    contentDescription =
+                        "Elapsed recording time ${formatElapsedForAccessibility(capturedSeconds)}"
                 },
             )
             Waveform(
                 amplitudes = snapshot.liveWaveform,
                 placeholder = snapshot.liveWaveform.isEmpty(),
-                modifier = Modifier.semantics {
-                    contentDescription = if (active) {
-                        "Live microphone waveform"
-                    } else {
-                        "Recording waveform preview appears after capture starts"
-                    }
+                accessibilityLabel = if (active) {
+                    "Live microphone waveform; silence is retained."
+                } else {
+                    "Recording waveform preview appears after capture starts."
                 },
             )
             Text(
@@ -458,6 +613,17 @@ private fun captureStateLabel(state: CaptureState): String = when (state) {
     CaptureState.FAILED -> "Capture failed"
 }
 
+private fun formatElapsedForAccessibility(totalSeconds: Long): String {
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    val seconds = totalSeconds % 60
+    return buildList {
+        if (hours > 0) add("$hours hours")
+        if (minutes > 0) add("$minutes minutes")
+        if (seconds > 0 || isEmpty()) add("$seconds seconds")
+    }.joinToString(", ")
+}
+
 private fun formatElapsed(totalSeconds: Long): String {
     val hours = totalSeconds / 3_600
     val minutes = totalSeconds % 3_600 / 60
@@ -470,3 +636,4 @@ private fun formatElapsed(totalSeconds: Long): String {
 }
 
 private const val NANOS_PER_SECOND = 1_000_000_000.0
+private const val STORAGE_REFRESH_INTERVAL_MILLIS = 30_000L
