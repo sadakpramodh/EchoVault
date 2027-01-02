@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -13,9 +16,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,7 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -105,6 +113,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.MODEL,
+                    DiagnosticEvent.MODEL_IMPORT_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultModels", "Model import failed: ${exception.javaClass.simpleName}")
                 error = exception.message ?: "The selected model could not be imported."
             } finally {
@@ -138,6 +152,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
         try {
             reloadInventory()
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.MODEL,
+                DiagnosticEvent.MODEL_CATALOG_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultModels", "Model catalog load failed: ${exception.javaClass.simpleName}")
             error = "The model catalog or installed-model inventory could not be loaded."
         }
@@ -203,7 +223,9 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                 ) {
                     Text(
                         message,
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(14.dp).semantics {
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
@@ -212,6 +234,7 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
             if (importingModelId != null) {
                 Text(
                     "Validating and importing model files…",
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -389,10 +412,20 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${model.displayName} is provided under ${model.licenseId}.")
                         Text("Review the licence before importing: ${model.licenseUrl}")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = acceptLicense,
+                                    role = Role.Checkbox,
+                                    onValueChange = { acceptLicense = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = acceptLicense,
-                                onCheckedChange = { acceptLicense = it },
+                                onCheckedChange = null,
                             )
                             Text("I accept the ${model.licenseId} licence terms.")
                         }
@@ -470,6 +503,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (exception: Exception) {
+                                recordAppDiagnostic(
+                                    context,
+                                    DiagnosticComponent.MODEL,
+                                    DiagnosticEvent.MODEL_DELETE_FAILED,
+                                    failure = exception,
+                                )
                                 Log.e("EchoVaultModels", "Model deletion failed: ${exception.javaClass.simpleName}")
                                 error = exception.message ?: "The model could not be deleted."
                             }

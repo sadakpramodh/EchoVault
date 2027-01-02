@@ -1,10 +1,14 @@
 package com.echovault.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,15 +36,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,10 +67,19 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Storage
 import com.echovault.app.capture.CaptureSnapshot
 import com.echovault.app.capture.CaptureState
+import com.echovault.app.capture.CaptureEventLog
 import com.echovault.app.security.AppLockManager
+import java.io.File
 import java.util.Locale
+import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ConsentScreen(onAccept: () -> Unit) {
@@ -108,10 +129,18 @@ internal fun ConsentScreen(onAccept: () -> Unit) {
             )
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .toggleable(
+                            value = acknowledged,
+                            role = Role.Checkbox,
+                            onValueChange = { acknowledged = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                    Checkbox(checked = acknowledged, onCheckedChange = null)
                     Text("I understand how EchoVault records and protects audio.")
                 }
             }
@@ -204,7 +233,11 @@ internal fun AppLockScreen(
             )
             error?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(8.dp))
             Button(
@@ -269,7 +302,11 @@ internal fun PinSetupScreen(
             )
             error?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -296,6 +333,7 @@ internal fun DiagnosticsScreen(
     appLockEnabled: Boolean,
     onBack: () -> Unit,
     onOpenBatteryGuide: () -> Unit,
+    onOpenStorageSettings: () -> Unit,
     onConfigurePin: () -> Unit,
     onDisableLock: () -> Unit,
     onOpenTranscriptionBenchmark: (() -> Unit)? = null,
@@ -303,6 +341,66 @@ internal fun DiagnosticsScreen(
     val context = LocalContext.current
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     var confirmDisable by remember { mutableStateOf(false) }
+    var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var recentDiagnosticEvents by remember { mutableStateOf<List<AppDiagnosticRecord>>(emptyList()) }
+    var diagnosticHistoryUnavailable by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        try {
+            recentDiagnosticEvents = withContext(Dispatchers.IO) {
+                AppDiagnosticLog(File(context.filesDir, APP_DIAGNOSTIC_LOG_FILE_NAME))
+                    .readRecent()
+                    .takeLast(12)
+                    .asReversed()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            diagnosticHistoryUnavailable = true
+        }
+    }
+    val diagnosticsExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val contents = buildDiagnosticsExportJson(
+                    DiagnosticsExportData(
+                        appVersion = BuildConfig.VERSION_NAME,
+                        androidApi = Build.VERSION.SDK_INT,
+                        androidRelease = Build.VERSION.RELEASE,
+                        manufacturer = Build.MANUFACTURER,
+                        deviceModel = Build.MODEL,
+                        captureState = snapshot.state.name,
+                        availableAppStorageBytes = context.filesDir.usableSpace,
+                        microphonePermission = permissionState(context, Manifest.permission.RECORD_AUDIO),
+                        notificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            permissionState(context, Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            "not-required"
+                        },
+                        recoveryKeyPresent = keysetExists,
+                        appLockEnabled = appLockEnabled,
+                        batteryOptimizationRestrictsApp =
+                            !powerManager.isIgnoringBatteryOptimizations(context.packageName),
+                        applicationEvents = AppDiagnosticLog(
+                            File(context.filesDir, APP_DIAGNOSTIC_LOG_FILE_NAME),
+                        ).readRecent(),
+                        captureEvents = CaptureEventLog(
+                            File(context.filesDir, "capture-events.jsonl"),
+                        ).readRecent(),
+                    ),
+                )
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: throw IOException("The selected diagnostics destination is unavailable.")
+                output.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
+                exportStatus = "Diagnostics exported without audio or transcript contents."
+            } catch (exception: IOException) {
+                exportStatus = "Diagnostics could not be exported."
+            } catch (exception: SecurityException) {
+                exportStatus = "Android denied access to the selected diagnostics destination."
+            }
+        }
+    }
     Surface(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         color = MaterialTheme.colorScheme.background,
@@ -338,9 +436,14 @@ internal fun DiagnosticsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Icon(
+                        Icons.Outlined.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                     Text(
-                        "No audio, transcript, recording name, or recording timestamp is included here.",
+                        "Recent app and background-work events include times, error types and code locations. " +
+                            "No audio, transcript text, exception messages, recording names, or recording IDs are included.",
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -365,14 +468,66 @@ internal fun DiagnosticsScreen(
                         "Not required on this Android version"
                     },
                 )
-                DiagnosticLine("Optional phone state", permissionState(context, Manifest.permission.READ_PHONE_STATE))
                 DiagnosticLine("Recovery key", if (keysetExists) "Present" else "Not set up")
                 DiagnosticLine(
                     "App lock",
                     if (appLockEnabled) "Enabled · PIN and device authentication" else "Disabled",
                 )
             }
+            OutlinedButton(
+                onClick = { diagnosticsExporter.launch("EchoVault-diagnostics.json") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) {
+                Icon(Icons.Outlined.Info, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Export diagnostics")
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent app events", style = MaterialTheme.typography.titleMedium)
+                when {
+                    diagnosticHistoryUnavailable -> Text(
+                        "Diagnostic history could not be read.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    recentDiagnosticEvents.isEmpty() -> Text(
+                        "No app events have been recorded yet.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> recentDiagnosticEvents.forEach { event ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(event.wallTimeMillis))} · " +
+                                    "${event.severity.name} · ${event.component.name.lowercase(Locale.ROOT)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                event.event.name.lowercase(Locale.ROOT).replace('_', ' '),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            event.exceptions.firstOrNull()?.let { failure ->
+                                Text(
+                                    "Error type: ${failure.type}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            exportStatus?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenStorageSettings,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                ) {
+                    Icon(Icons.Outlined.Storage, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Storage and privacy settings")
+                }
                 Text("Background behavior", style = MaterialTheme.typography.titleMedium)
                 DiagnosticLine(
                     "Battery optimization",
@@ -433,6 +588,20 @@ internal fun DiagnosticsScreen(
 
 @Composable
 internal fun BatteryGuideScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var settingsError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun openSettings(intent: Intent) {
+        try {
+            context.startActivity(intent)
+            settingsError = null
+        } catch (exception: ActivityNotFoundException) {
+            settingsError = "Android could not open that settings screen. Open Settings and find EchoVault under Apps."
+        } catch (exception: SecurityException) {
+            settingsError = "Android denied access to that settings screen."
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize().safeDrawingPadding(),
         color = MaterialTheme.colorScheme.background,
@@ -475,7 +644,33 @@ internal fun BatteryGuideScreen(onBack: () -> Unit) {
             )
             BatteryStep("01", "Allow microphone and notifications", "Use Android app settings to grant the permissions needed for visible capture.")
             BatteryStep("02", "Review battery limits", "If available, choose Unrestricted or Don't optimize for EchoVault.")
-            BatteryStep("03", "Check device-specific controls", "Some manufacturers offer background activity or auto-start settings.")
+            OutlinedButton(
+                onClick = { openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("Open battery optimization settings") }
+            OutlinedButton(
+                onClick = {
+                    openSettings(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("Open EchoVault app settings") }
+            settingsError?.let { message ->
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            BatteryStep(
+                "03",
+                "Check device-specific controls",
+                "On iQOO or Vivo, look under Settings > Apps > EchoVault > Battery for Allow background activity, High background power consumption, or Auto-start. Menu names vary; EchoVault cannot change these settings automatically.",
+            )
             BatteryStep("04", "Keep the capture notice visible", "The ongoing Android notification indicates that recording is active.")
             BatteryStep("05", "Test before relying on it", "Make a short user-started recording with the screen off, then inspect Diagnostics for gaps.")
             Text(
@@ -490,18 +685,15 @@ internal fun BatteryGuideScreen(onBack: () -> Unit) {
 @Composable
 private fun DiagnosticLine(label: String, value: String) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.labelLarge)
             Text(
                 value,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f).padding(start = 16.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }
     }

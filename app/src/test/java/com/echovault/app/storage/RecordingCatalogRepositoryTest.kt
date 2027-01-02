@@ -3,8 +3,12 @@ package com.echovault.app.storage
 import androidx.room.Room
 import com.echovault.app.transcription.TranscriptionJobSpec
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -12,6 +16,58 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class RecordingCatalogRepositoryTest {
+    @Test
+    fun retentionRemovesStoppedSessionFilesButNeverRecoveryNeededSessions() {
+        val context = RuntimeEnvironment.getApplication()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            RecordingCatalogDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        val sessionsDirectory = File(context.filesDir, "sessions")
+        val stoppedId = UUID.randomUUID().toString()
+        val recoveryId = UUID.randomUUID().toString()
+        val stoppedDirectory = File(sessionsDirectory, stoppedId).apply { mkdirs() }
+        val recoveryDirectory = File(sessionsDirectory, recoveryId).apply { mkdirs() }
+        File(stoppedDirectory, "segment.aac.ev").writeBytes(byteArrayOf(1, 2, 3))
+        File(recoveryDirectory, "segment.aac.ev").writeBytes(byteArrayOf(4, 5, 6))
+        try {
+            val dao = database.catalogDao()
+            dao.upsertSession(
+                RecordingSessionEntity(
+                    sessionId = stoppedId,
+                    startedWallTimeMillis = 1_735_000_000_000L,
+                    startedElapsedRealtimeNanos = 1,
+                    timeZoneId = "UTC",
+                    state = PersistedSessionState.STOPPED,
+                    endedWallTimeMillis = 1_735_000_001_000L,
+                ),
+            )
+            dao.upsertSession(
+                RecordingSessionEntity(
+                    sessionId = recoveryId,
+                    startedWallTimeMillis = 1_735_000_000_000L,
+                    startedElapsedRealtimeNanos = 1,
+                    timeZoneId = "UTC",
+                    state = PersistedSessionState.RECOVERY_NEEDED,
+                    endedWallTimeMillis = null,
+                ),
+            )
+            val repository = RecordingCatalogRepository(context, databaseOverride = database)
+
+            assertThrows(IOException::class.java) {
+                repository.deleteRecordingSession(recoveryId)
+            }
+            assertTrue(recoveryDirectory.isDirectory)
+            assertTrue(repository.deleteRecordingSession(stoppedId))
+            assertFalse(stoppedDirectory.exists())
+            assertEquals(listOf(recoveryId), dao.sessions().map { it.sessionId })
+        } finally {
+            database.close()
+            stoppedDirectory.deleteRecursively()
+            recoveryDirectory.deleteRecursively()
+        }
+    }
+
     @Test
     fun transcriptWritesCreateRevisionHistoryAndSearchIndexEntries() {
         val context = RuntimeEnvironment.getApplication()

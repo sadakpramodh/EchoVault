@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,8 @@ internal fun Waveform(
     gaps: List<WaveformGap> = emptyList(),
     placeholder: Boolean = false,
     onSeek: ((Float) -> Unit)? = null,
+    accessibilityLabel: String? = null,
+    accessibilityStateDescription: String? = null,
     height: Dp = 88.dp,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -49,7 +52,7 @@ internal fun Waveform(
     var dragProgress by remember { mutableStateOf<Float?>(null) }
     val shownProgress = dragProgress ?: progress
     val displayedAmplitudes = remember(amplitudes) { downsample(amplitudes, MAX_DRAW_BARS) }
-    val description = when {
+    val description = accessibilityLabel ?: when {
         placeholder -> "Waveform is unavailable for this recording."
         progress != null -> "Playback waveform with position and known recording gaps."
         else -> "Live recording waveform."
@@ -90,6 +93,7 @@ internal fun Waveform(
             .then(seekModifier)
             .semantics {
                 contentDescription = description
+                accessibilityStateDescription?.let { stateDescription = it }
                 if (progress != null && onSeek != null && amplitudes.isNotEmpty()) {
                     progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(
                         current = shownProgress ?: progress,

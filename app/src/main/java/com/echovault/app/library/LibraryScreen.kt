@@ -2,11 +2,15 @@ package com.echovault.app.library
 
 import android.net.Uri
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -73,7 +78,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
@@ -91,6 +99,7 @@ import com.echovault.app.export.ExportSourceGap
 import com.echovault.app.export.ExportSourceSegment
 import com.echovault.app.export.ExportTranscriptSpan
 import com.echovault.app.export.SafExportTarget
+import com.echovault.app.export.SingleFileArchiveExporter
 import com.echovault.app.storage.AudioSegmentEntity
 import com.echovault.app.storage.RecordingBookmarkEntity
 import com.echovault.app.storage.RecordingCatalogRepository
@@ -98,6 +107,7 @@ import com.echovault.app.storage.RecordingGapEntity
 import com.echovault.app.storage.RecordingSessionEntity
 import com.echovault.app.storage.SegmentKey
 import com.echovault.app.storage.SegmentFileState
+import com.echovault.app.settings.EchoVaultPreferences
 import com.echovault.app.Waveform
 import com.echovault.app.WaveformGap
 import com.echovault.app.transcription.InstalledModelRecord
@@ -118,6 +128,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -138,6 +149,12 @@ private data class LibrarySnapshot(
     val transcriptKeys: Set<SegmentKey>,
 )
 
+internal data class LibraryPlaybackTarget(
+    val sessionId: String,
+    val segmentIndex: Int,
+    val positionMillis: Long,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
@@ -146,6 +163,8 @@ internal fun LibraryScreen(
     isCaptureActive: Boolean,
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
+    playbackTarget: LibraryPlaybackTarget?,
+    onPlaybackTargetConsumed: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember(context, crypto) {
@@ -154,12 +173,14 @@ internal fun LibraryScreen(
     val transcriptionQueue = remember(repository) { TranscriptionQueue(repository) }
     val transcriptionWorkScheduler = remember(context) { TranscriptionWorkScheduler(context) }
     val modelStager = remember(context) { ModelImportStager(File(context.filesDir, "models")) }
+    val preferences = remember(context) { EchoVaultPreferences(context) }
     val player = remember(context) { ExoPlayer.Builder(context).build() }
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<LibrarySession>>(emptyList()) }
     var transcriptionJobs by remember { mutableStateOf<List<TranscriptionJob>>(emptyList()) }
     var installedModels by remember { mutableStateOf<List<InstalledModelRecord>>(emptyList()) }
     var transcribedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
+    var archivedDays by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSessionId by remember { mutableStateOf<String?>(null) }
     var selectedSegments by remember { mutableStateOf<Set<SegmentKey>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<List<SegmentKey>?>(null) }
@@ -184,6 +205,7 @@ internal fun LibraryScreen(
     }
     var pendingExportTranscriptsRequested by remember { mutableStateOf(false) }
     var pendingExportM4a by remember { mutableStateOf(false) }
+    var pendingArchiveDate by remember { mutableStateOf<String?>(null) }
     var isPreparingExport by remember { mutableStateOf(false) }
     val dateRangePickerState = rememberDateRangePickerState()
     val folderPicker = rememberLauncherForActivityResult(
@@ -197,46 +219,71 @@ internal fun LibraryScreen(
             val transcripts = pendingExportTranscripts
             val transcriptsRequested = pendingExportTranscriptsRequested
             val includeM4a = pendingExportM4a
+            val archiveDate = pendingArchiveDate
             scope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) {
+                    val completion = withContext(Dispatchers.IO) {
                         val envelope = if (encrypted) {
                             LocalKeyManager(File(context.filesDir, "keys/recording-keyset.json"))
                                 .exportWrappedKeyEnvelope()
                         } else {
                             ByteArray(0)
                         }
-                        ExportManager(
-                            target = SafExportTarget(context, treeUri),
-                            crypto = crypto,
-                            keyEnvelope = envelope,
-                            nowWallTimeMillis = System.currentTimeMillis(),
-                        ).export(segments, gaps, encrypted, includeM4a, transcripts)
-                    }
-                    val m4aStatus = if (result.m4aCopyCount > 0) {
-                        " with ${result.m4aCopyCount} M4A copy/copies"
-                    } else {
-                        ""
-                    }
-                    val transcriptStatus = if (result.transcriptCount > 0) {
-                        " with ${result.transcriptCount} transcript(s) in TXT, SRT, and JSON"
-                    } else if (transcriptsRequested) {
-                        " (no transcripts were available for the selected recordings)"
-                    } else {
-                        ""
+                        if (archiveDate != null) {
+                            val result = SingleFileArchiveExporter(
+                                context = context,
+                                crypto = crypto,
+                                keyEnvelope = envelope,
+                                nowWallTimeMillis = System.currentTimeMillis(),
+                            ).export(
+                                treeUri = treeUri,
+                                archiveName = "EchoVault-$archiveDate-${System.currentTimeMillis()}.zip",
+                                sourceSegments = segments,
+                                sourceGaps = gaps,
+                                encryptedBundle = encrypted,
+                                includeM4aCopy = includeM4a,
+                                sourceTranscripts = transcripts,
+                            )
+                            preferences.markDayArchived(archiveDate)
+                            ("Verified ${result.segmentCount}-segment day archive saved as " +
+                                "${result.fileName} · SHA-256 ${result.sha256}.") to archiveDate
+                        } else {
+                            val result = ExportManager(
+                                target = SafExportTarget(context, treeUri),
+                                crypto = crypto,
+                                keyEnvelope = envelope,
+                                nowWallTimeMillis = System.currentTimeMillis(),
+                            ).export(segments, gaps, encrypted, includeM4a, transcripts)
+                            val m4aStatus = if (result.m4aCopyCount > 0) {
+                                " with ${result.m4aCopyCount} M4A copy/copies"
+                            } else {
+                                ""
+                            }
+                            val transcriptStatus = if (result.transcriptCount > 0) {
+                                " with ${result.transcriptCount} transcript(s) in TXT, SRT, and JSON"
+                            } else if (transcriptsRequested) {
+                                " (no transcripts were available for the selected recordings)"
+                            } else {
+                                ""
+                            }
+                            ("Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
+                                "${result.folderName} · manifest SHA-256 ${result.manifestSha256}.") to null
+                        }
                     }
                     error = null
-                    statusMessage =
-                        "Verified ${result.segmentCount}-segment export$m4aStatus$transcriptStatus saved in " +
-                        "${result.folderName} · manifest SHA-256 ${result.manifestSha256}."
+                    statusMessage = completion.first
+                    completion.second?.let { archivedDays = archivedDays + it }
+                    pendingArchiveDate = null
                     pendingExportSegments = null
                     pendingExportGaps = emptyList()
                     pendingExportTranscripts = emptyList()
                     pendingExportTranscriptsRequested = false
                     pendingExportM4a = false
+                    pendingArchiveDate = null
                 } catch (exception: Exception) {
                     statusMessage = null
                     error = exception.message ?: "Export failed before verification completed."
+                    pendingArchiveDate = null
                 }
             }
         } else {
@@ -245,6 +292,7 @@ internal fun LibraryScreen(
             pendingExportTranscripts = emptyList()
             pendingExportTranscriptsRequested = false
             pendingExportM4a = false
+            pendingArchiveDate = null
         }
     }
 
@@ -274,12 +322,21 @@ internal fun LibraryScreen(
                 transcriptionJobs = loaded.jobs
                 installedModels = loaded.models
                 transcribedSegments = loaded.transcriptKeys
+                archivedDays = loaded.entries.map { dayLabel(it.session) }
+                    .filter(preferences::isDayArchived)
+                    .toSet()
                 if (selectedSessionId !in loaded.entries.map { it.session.sessionId }) {
                     selectedSessionId = loaded.entries.firstOrNull()?.session?.sessionId
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.LIBRARY_CATALOG_LOAD_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultLibrary", "Catalog load failed: ${exception.javaClass.simpleName}")
                 error = "The recording library could not be loaded. Your recordings were not changed."
             }
@@ -298,6 +355,12 @@ internal fun LibraryScreen(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.LIBRARY_QUEUE_REFRESH_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultLibrary", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
                 error = "Transcription status could not be refreshed."
             }
@@ -381,6 +444,19 @@ internal fun LibraryScreen(
         }
     }
 
+    LaunchedEffect(playbackTarget, entries) {
+        val target = playbackTarget ?: return@LaunchedEffect
+        val entry = entries.firstOrNull { it.session.sessionId == target.sessionId }
+            ?: return@LaunchedEffect
+        val segmentIndex = entry.segments.indexOfFirst { it.segmentIndex == target.segmentIndex }
+        if (segmentIndex >= 0) {
+            selectedSessionId = target.sessionId
+            selectedSegments = emptySet()
+            play(entry, segmentIndex, target.positionMillis)
+            onPlaybackTargetConsumed()
+        }
+    }
+
     fun delete(keys: List<SegmentKey>) {
         pendingDelete = null
         player.pause()
@@ -409,6 +485,7 @@ internal fun LibraryScreen(
             if (segments.isEmpty()) null else entry to segments
         }
         if (selectedEntries.isEmpty()) {
+            pendingArchiveDate = null
             error = "No audio segments were selected for export."
             return
         }
@@ -545,6 +622,11 @@ internal fun LibraryScreen(
         }
     }
 
+    fun requestDayArchive(day: String, keys: List<SegmentKey>) {
+        pendingArchiveDate = day
+        requestExport(keys)
+    }
+
     fun requestTranscription(keys: List<SegmentKey>) {
         val model = installedModels.preferredTranscriptionModel()
         if (model == null) {
@@ -640,13 +722,31 @@ internal fun LibraryScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (selectedSegments.size > 1 && selected != null) {
+                MultiSelectionActionBar(
+                    selectedCount = selectedSegments.size,
+                    onTranscribeSelected = { requestTranscription(selectedSegments.toList()) },
+                    onTranscribeSession = {
+                        requestTranscription(
+                            selected.segments.map {
+                                SegmentKey(selected.session.sessionId, it.segmentIndex)
+                            },
+                        )
+                    },
+                    onExportSelected = { requestExport(selectedSegments.toList()) },
+                    onDeleteSelected = { pendingDelete = selectedSegments.toList() },
+                    onClearSelection = { selectedSegments = emptySet() },
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -699,10 +799,11 @@ internal fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("Export format", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = !encryptedExport,
                                 onClick = { encryptedExport = false },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 label = { Text("Decrypted AAC") },
                             )
                             FilterChip(
@@ -712,25 +813,48 @@ internal fun LibraryScreen(
                                     includeM4aCopy = false
                                     includeTranscripts = false
                                 },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 label = { Text("Encrypted bundle") },
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = includeM4aCopy,
+                                    enabled = !encryptedExport,
+                                    role = Role.Checkbox,
+                                    onValueChange = { includeM4aCopy = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = includeM4aCopy,
                                 enabled = !encryptedExport,
-                                onCheckedChange = { includeM4aCopy = it },
+                                onCheckedChange = null,
                             )
                             Text(
                                 "Also include plaintext .m4a copies (decrypted exports only)",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = includeTranscripts,
+                                    enabled = !encryptedExport,
+                                    role = Role.Checkbox,
+                                    onValueChange = { includeTranscripts = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = includeTranscripts,
                                 enabled = !encryptedExport,
-                                onCheckedChange = { includeTranscripts = it },
+                                onCheckedChange = null,
                             )
                             Text(
                                 "Include plaintext TXT, SRT, and JSON transcripts (decrypted exports only)",
@@ -748,7 +872,9 @@ internal fun LibraryScreen(
                     ) {
                         Text(
                             it,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -774,7 +900,9 @@ internal fun LibraryScreen(
                         ) {
                             Text(
                                 it,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                },
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -876,52 +1004,34 @@ internal fun LibraryScreen(
                                 Text(if (selectedSessionPlaying) "Pause" else "Resume")
                             }
                         }
-                        TextButton(
-                            enabled = selectedSegments.isNotEmpty(),
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                            onClick = { pendingDelete = selectedSegments.toList() },
-                        ) {
-                            Icon(Icons.Outlined.Delete, contentDescription = null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Delete selected (${selectedSegments.size})")
-                        }
-                        FilledTonalButton(
-                            enabled = selected.segments.any { it.state != SegmentFileState.CORRUPT },
-                            onClick = {
-                                requestTranscription(
-                                    selected.segments.map {
-                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
-                                    },
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.Subtitles, contentDescription = null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Transcribe session")
-                        }
-                        if (selectedSegments.isNotEmpty()) {
+                        if (selectedSegments.isEmpty()) {
                             FilledTonalButton(
-                                onClick = { requestTranscription(selectedSegments.toList()) },
+                                enabled = selected.segments.any { it.state != SegmentFileState.CORRUPT },
+                                onClick = {
+                                    requestTranscription(
+                                        selected.segments.map {
+                                            SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                        },
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Outlined.Subtitles, contentDescription = null)
                                 Spacer(Modifier.size(8.dp))
-                                Text("Transcribe selected (${selectedSegments.size})")
+                                Text("Transcribe session")
                             }
+                            TextButton(
+                                enabled = selected.segments.isNotEmpty(),
+                                onClick = {
+                                    requestExport(
+                                        selected.segments.map {
+                                            SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                        },
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Export this session") }
                         }
-                        TextButton(
-                            enabled = selected.segments.isNotEmpty(),
-                            onClick = {
-                                requestExport(
-                                    selected.segments.map {
-                                        SegmentKey(selected.session.sessionId, it.segmentIndex)
-                                    },
-                                )
-                            },
-                        ) { Text("Export this session") }
                         if (loadedSessionId == selected.session.sessionId && selected.segments.isNotEmpty()) {
                             val activeSegment = selected.segments.getOrNull(currentSegmentIndex)
                             val duration = activeSegment?.durationMillis?.coerceAtLeast(1L) ?: 1L
@@ -940,6 +1050,10 @@ internal fun LibraryScreen(
                                 progress = (seekPositionMillis / duration).coerceIn(0f, 1f),
                                 gaps = activeSegment?.let { waveformGaps(it, selected.gaps) }.orEmpty(),
                                 placeholder = amplitudes.isEmpty(),
+                                accessibilityLabel =
+                                    "Playback waveform for the selected session. Seekable; known gaps are indicated.",
+                                accessibilityStateDescription =
+                                    "Playback position ${formatPosition(currentPositionMillis)} of ${formatPosition(duration)}",
                                 onSeek = if (activeSegment != null && amplitudes.isNotEmpty()) {
                                     { fraction ->
                                         val seekMillis = (fraction * duration).toLong()
@@ -948,9 +1062,6 @@ internal fun LibraryScreen(
                                     }
                                 } else {
                                     null
-                                },
-                                modifier = Modifier.semantics {
-                                    contentDescription = "Seekable playback waveform. Known gaps are shaded."
                                 },
                             )
                             if (amplitudes.isEmpty()) {
@@ -1068,6 +1179,14 @@ internal fun LibraryScreen(
                                                 ) {
                                                     Checkbox(
                                                         checked = segmentKey in selectedSegments,
+                                                        modifier = Modifier.semantics {
+                                                            contentDescription =
+                                                                "Select recording segment ${segment.segmentIndex}, " +
+                                                                    formatDateTime(
+                                                                        segment.startWallTimeMillis,
+                                                                        segment.timeZoneId,
+                                                                    )
+                                                        },
                                                         onCheckedChange = { checked ->
                                                             selectedSegments = if (checked) {
                                                                 selectedSegments + segmentKey
@@ -1147,19 +1266,42 @@ internal fun LibraryScreen(
                                                         Waveform(
                                                             amplitudes = preview?.map { it.toInt() and 0xff }.orEmpty(),
                                                             placeholder = preview == null,
+                                                            accessibilityLabel =
+                                                                "Waveform preview for recording segment ${segment.segmentIndex}.",
                                                             height = 34.dp,
                                                             modifier = Modifier.padding(top = 4.dp),
                                                         )
                                                     }
+                                                    val playbackIndex = selected.segments.indexOf(segment)
+                                                    val isCurrentPlaybackSegment =
+                                                        loadedSessionId == selected.session.sessionId &&
+                                                            currentSegmentIndex == playbackIndex
                                                     IconButton(
                                                         onClick = {
-                                                            play(selected, selected.segments.indexOf(segment))
+                                                            if (isCurrentPlaybackSegment && isPlaying) {
+                                                                player.pause()
+                                                            } else {
+                                                                play(selected, playbackIndex)
+                                                            }
                                                         },
                                                         modifier = Modifier.semantics {
-                                                            contentDescription = "Play segment ${segment.segmentIndex}"
+                                                            contentDescription = when {
+                                                                isCurrentPlaybackSegment && isPlaying ->
+                                                                    "Pause playback for segment ${segment.segmentIndex}"
+                                                                isCurrentPlaybackSegment ->
+                                                                    "Resume playback for segment ${segment.segmentIndex}"
+                                                                else -> "Play segment ${segment.segmentIndex}"
+                                                            }
                                                         },
                                                     ) {
-                                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                                                        Icon(
+                                                            if (isCurrentPlaybackSegment && isPlaying) {
+                                                                Icons.Outlined.Pause
+                                                            } else {
+                                                                Icons.Outlined.PlayArrow
+                                                            },
+                                                            contentDescription = null,
+                                                        )
                                                     }
                                                     IconButton(
                                                         onClick = { pendingDelete = listOf(segmentKey) },
@@ -1173,6 +1315,23 @@ internal fun LibraryScreen(
                                                             tint = MaterialTheme.colorScheme.error,
                                                         )
                                                     }
+                                                }
+                                                if (selectedSegments.size == 1 && segmentKey in selectedSegments) {
+                                                    SingleRecordingActionBar(
+                                                        onTranscribeSelected = {
+                                                            requestTranscription(listOf(segmentKey))
+                                                        },
+                                                        onTranscribeSession = {
+                                                            requestTranscription(
+                                                                selected.segments.map {
+                                                                    SegmentKey(selected.session.sessionId, it.segmentIndex)
+                                                                },
+                                                            )
+                                                        },
+                                                        onExportSelected = { requestExport(listOf(segmentKey)) },
+                                                        onDeleteSelected = { pendingDelete = listOf(segmentKey) },
+                                                        onClearSelection = { selectedSegments = emptySet() },
+                                                    )
                                                 }
                                             }
                                         }
@@ -1256,6 +1415,11 @@ internal fun LibraryScreen(
                     val dayKeys = daySessions.flatMap { entry ->
                         entry.segments.map { SegmentKey(entry.session.sessionId, it.segmentIndex) }
                     }
+                    val dayDurationMillis = daySessions.sumOf { entry ->
+                        entry.segments.sumOf(AudioSegmentEntity::durationMillis)
+                    }
+                    val dayTranscriptCount = dayKeys.count { it in transcribedSegments }
+                    val isArchived = day in archivedDays
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Column(
@@ -1265,6 +1429,13 @@ internal fun LibraryScreen(
                                     day,
                                     modifier = Modifier.padding(bottom = 4.dp),
                                     style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "${daySessions.size} session(s) · ${formatHours(dayDurationMillis)} · " +
+                                        "$dayTranscriptCount/${dayKeys.size} transcribed · " +
+                                        if (isArchived) "Archived" else "Not archived",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1289,6 +1460,15 @@ internal fun LibraryScreen(
                                         onClick = { requestTranscription(dayKeys) },
                                         modifier = Modifier.weight(1f),
                                     ) { Text("Transcribe") }
+                                }
+                                OutlinedButton(
+                                    enabled = dayKeys.isNotEmpty(),
+                                    onClick = { requestDayArchive(day, dayKeys) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Export day as one ZIP archive")
                                 }
                             }
                             daySessions.forEach { entry ->
@@ -1397,6 +1577,115 @@ internal fun LibraryScreen(
         }
     }
 }
+}
+
+@Composable
+private fun MultiSelectionActionBar(
+    selectedCount: Int,
+    onTranscribeSelected: () -> Unit,
+    onTranscribeSession: () -> Unit,
+    onExportSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "$selectedCount recordings selected",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onTranscribeSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Transcribe selected") }
+                OutlinedButton(
+                    onClick = onTranscribeSession,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Transcribe session") }
+                OutlinedButton(
+                    onClick = onExportSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Export selected") }
+                TextButton(
+                    onClick = onDeleteSelected,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("Delete selected") }
+                TextButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Clear selection") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleRecordingActionBar(
+    onTranscribeSelected: () -> Unit,
+    onTranscribeSession: () -> Unit,
+    onExportSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "1 recording selected",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            FilledTonalButton(
+                onClick = onTranscribeSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Transcribe selected") }
+            OutlinedButton(
+                onClick = onTranscribeSession,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Transcribe session") }
+            OutlinedButton(
+                onClick = onExportSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Export selected") }
+            OutlinedButton(
+                onClick = onDeleteSelected,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+            ) { Text("Delete selected") }
+            TextButton(
+                onClick = onClearSelection,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Clear selection") }
+        }
+    }
+}
 
 @Composable
 private fun EmptyLibraryCard(onBack: () -> Unit) {
@@ -1456,6 +1745,16 @@ private fun formatDateTime(
 private fun formatPosition(positionMillis: Long): String {
     val totalSeconds = positionMillis.coerceAtLeast(0) / 1_000
     return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun formatHours(durationMillis: Long): String {
+    val safeDurationMillis = durationMillis.coerceAtLeast(0)
+    if (safeDurationMillis < 3_600_000L) {
+        val minutes = safeDurationMillis / 60_000L +
+            if (safeDurationMillis % 60_000L == 0L) 0 else 1
+        return "$minutes min"
+    }
+    return String.format(Locale.ROOT, "%.1f hr", safeDurationMillis / 3_600_000.0)
 }
 
 private fun utcDateFromMillis(millis: Long): LocalDate =

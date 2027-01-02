@@ -29,6 +29,7 @@ internal data class CaptureProgress(
     val availableStorageBytes: Long? = null,
     val storageWarning: String? = null,
     val liveWaveform: List<Int> = emptyList(),
+    val lastAudioFrameElapsedRealtimeMillis: Long = 0,
 )
 
 internal data class CapturePipelineResult(
@@ -61,6 +62,7 @@ internal class AudioCapturePipeline(
     private val segmentCount = AtomicInteger(firstSegmentIndex - 1)
     private val framesBehindClock = AtomicLong(0)
     private val availableStorageBytes = AtomicLong(-1)
+    private val lastAudioFrameElapsedRealtimeMillis = AtomicLong(0)
     private val storageWarning = AtomicReference<String?>()
     private val lastProgressPublishElapsedMillis = AtomicLong(0)
     private val liveWaveform = LiveWaveformBuffer()
@@ -111,6 +113,7 @@ internal class AudioCapturePipeline(
             createdCodec.start()
             codecStarted = true
             runStartElapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            lastAudioFrameElapsedRealtimeMillis.set(SystemClock.elapsedRealtime())
             audioSource.start()
 
             encoderThread = Thread(::encodeLoop, "echovault-aac-encoder").apply {
@@ -146,6 +149,7 @@ internal class AudioCapturePipeline(
         availableStorageBytes = availableStorageBytes.get().takeIf { it >= 0 },
         storageWarning = storageWarning.get(),
         liveWaveform = liveWaveform.snapshot(),
+        lastAudioFrameElapsedRealtimeMillis = lastAudioFrameElapsedRealtimeMillis.get(),
     )
 
     fun stop(): CapturePipelineResult {
@@ -183,6 +187,36 @@ internal class AudioCapturePipeline(
         return result()
     }
 
+    fun abort(): Boolean {
+        stopRequested.set(true)
+        try {
+            audioSource.stop()
+        } catch (_: Exception) {
+            // Closing the source below is the second attempt to unblock a pending read.
+        }
+
+        var captureStopped = joinThread(captureThread, ABORT_JOIN_TIMEOUT_MILLIS)
+        if (!captureStopped) {
+            audioSource.close()
+            captureThread?.interrupt()
+            captureStopped = joinThread(captureThread, ABORT_JOIN_TIMEOUT_MILLIS)
+        }
+
+        var encoderStopped = joinThread(encoderThread, ABORT_ENCODER_JOIN_TIMEOUT_MILLIS)
+        if (!encoderStopped) {
+            releaseCodecForAbort()
+            encoderThread?.interrupt()
+            encoderStopped = joinThread(encoderThread, ABORT_JOIN_TIMEOUT_MILLIS)
+        }
+
+        if (!captureStopped || !encoderStopped) return false
+        audioSource.close()
+        releaseCodecForAbort()
+        writer.close()
+        stopped = true
+        return true
+    }
+
     private fun captureLoop() {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -201,6 +235,7 @@ internal class AudioCapturePipeline(
                     throw IOException("Microphone read failed with Android error $bytesRead.")
                 }
                 if (bytesRead == 0) continue
+                lastAudioFrameElapsedRealtimeMillis.set(SystemClock.elapsedRealtime())
                 if (bytesRead % CaptureConfig.BYTES_PER_SAMPLE != 0) {
                     throw IOException("Microphone returned an incomplete PCM sample.")
                 }
@@ -450,6 +485,29 @@ internal class AudioCapturePipeline(
         }
     }
 
+    private fun releaseCodecForAbort() {
+        val activeCodec = codec ?: return
+        codec = null
+        try {
+            activeCodec.stop()
+        } catch (_: Exception) {
+            // Release is still required if the codec has already failed.
+        } finally {
+            activeCodec.release()
+        }
+    }
+
+    private fun joinThread(thread: Thread?, timeoutMillis: Long): Boolean {
+        if (thread == null) return true
+        return try {
+            thread.join(timeoutMillis)
+            !thread.isAlive
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     private fun result(): CapturePipelineResult {
         val accounting = writer.snapshot()
         return CapturePipelineResult(
@@ -482,6 +540,8 @@ internal class AudioCapturePipeline(
         const val CODEC_DRAIN_TIMEOUT_MICROS = 100_000L
         const val THREAD_JOIN_TIMEOUT_MILLIS = 10_000L
         const val ENCODER_JOIN_TIMEOUT_MILLIS = 15_000L
+        const val ABORT_JOIN_TIMEOUT_MILLIS = 1_000L
+        const val ABORT_ENCODER_JOIN_TIMEOUT_MILLIS = 5_000L
         const val MICROSECONDS_PER_SECOND = 1_000_000L
         const val PROGRESS_INTERVAL_MILLIS = 500L
         const val STORAGE_CHECK_INTERVAL_MILLIS = 5_000L

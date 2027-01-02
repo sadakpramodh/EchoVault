@@ -72,7 +72,13 @@ class MainActivity : FragmentActivity() {
                 val initialCrypto = remember {
                     try {
                         keyManager.unlockWithDeviceKey()
-                    } catch (_: Exception) {
+                    } catch (exception: Exception) {
+                        recordAppDiagnostic(
+                            this@MainActivity,
+                            DiagnosticComponent.STORAGE,
+                            DiagnosticEvent.RECOVERY_KEY_UNLOCK_FAILED,
+                            failure = exception,
+                        )
                         null
                     }
                 }
@@ -218,6 +224,12 @@ class MainActivity : FragmentActivity() {
         if (hasRequiredPermissions()) {
             startCaptureService()
         } else {
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_PERMISSION_DENIED,
+                DiagnosticSeverity.WARNING,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     detail = "Capture did not start. Grant microphone and notification access to continue.",
@@ -236,6 +248,12 @@ class MainActivity : FragmentActivity() {
             )
         } catch (exception: SecurityException) {
             pendingCapturePermissionRequest = false
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_PERMISSION_REQUEST_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     detail = "Android did not allow the permission prompt: " +
@@ -244,6 +262,12 @@ class MainActivity : FragmentActivity() {
             )
         } catch (exception: IllegalArgumentException) {
             pendingCapturePermissionRequest = false
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_PERMISSION_REQUEST_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     detail = "Android could not open the permission prompt: " +
@@ -292,6 +316,12 @@ class MainActivity : FragmentActivity() {
                 .setAction(CaptureService.ACTION_START)
             ContextCompat.startForegroundService(this, intent)
         } catch (exception: SecurityException) {
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_SERVICE_START_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     state = CaptureState.FAILED,
@@ -299,6 +329,12 @@ class MainActivity : FragmentActivity() {
                 ),
             )
         } catch (exception: IllegalStateException) {
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_SERVICE_START_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     state = CaptureState.FAILED,
@@ -312,6 +348,12 @@ class MainActivity : FragmentActivity() {
         try {
             context.startService(Intent(context, CaptureService::class.java).setAction(action))
         } catch (exception: SecurityException) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_COMMAND_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     state = CaptureState.FAILED,
@@ -319,6 +361,12 @@ class MainActivity : FragmentActivity() {
                 ),
             )
         } catch (exception: IllegalStateException) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_COMMAND_FAILED,
+                failure = exception,
+            )
             CaptureStatusStore.publish(
                 CaptureSnapshot(
                     state = CaptureState.FAILED,

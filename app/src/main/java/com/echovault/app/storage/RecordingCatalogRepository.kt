@@ -2,6 +2,10 @@ package com.echovault.app.storage
 
 import android.content.Context
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.crypto.RecordingAssociatedData
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.transcription.TranscriptionJob
@@ -13,6 +17,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
@@ -480,8 +485,43 @@ internal class RecordingCatalogRepository(
         dao.deleteBookmark(bookmark.bookmarkId)
     }
 
+    fun deleteRecordingSession(sessionId: String): Boolean {
+        if (!SAFE_SESSION_ID.matches(sessionId)) {
+            throw IllegalArgumentException("Recording session identifier is invalid.")
+        }
+        val session = dao.sessions().firstOrNull { it.sessionId == sessionId } ?: return false
+        if (session.state != PersistedSessionState.STOPPED) {
+            throw IOException("Only a fully stopped recording can be removed by retention.")
+        }
+        val directory = safeSessionDirectory(sessionId)
+        val retiredDirectory = File(sessionsDirectory, ".retired-$sessionId-${UUID.randomUUID()}")
+        val moved = directory.exists()
+        if (moved && !directory.renameTo(retiredDirectory)) {
+            throw IOException("Recording files could not be safely staged for retention deletion.")
+        }
+        try {
+            database.runInTransaction { dao.deleteSession(sessionId) }
+        } catch (exception: Exception) {
+            if (moved && !retiredDirectory.renameTo(directory)) {
+                exception.addSuppressed(IOException("The recording folder could not be restored after deletion failed."))
+            }
+            throw IOException("Recording metadata could not be safely removed.", exception)
+        }
+        if (moved) deleteRetiredDirectory(retiredDirectory)
+        return true
+    }
+
+    fun cleanupRetiredRecordingDirectories() {
+        if (!sessionsDirectory.isDirectory) return
+        val retiredDirectories = sessionsDirectory.listFiles()
+            ?.filter { it.isDirectory && RETIRED_DIRECTORY_PATTERN.matches(it.name) }
+            ?: throw IOException("Unable to inspect retired recording folders.")
+        retiredDirectories.forEach(::deleteRetiredDirectory)
+    }
+
     fun initialize() {
         synchronized(INITIALIZATION_MUTEX) {
+            cleanupRetiredRecordingDirectories()
             synchronized(GAP_WRITE_MUTEX) {
                 recoverGapSidecarParts()
             }
@@ -910,10 +950,15 @@ internal class RecordingCatalogRepository(
                 createdAtMillis = System.currentTimeMillis().coerceAtLeast(0),
             ),
         )
+        recordAppDiagnostic(
+            appContext,
+            DiagnosticComponent.STORAGE,
+            DiagnosticEvent.CATALOG_METADATA_QUARANTINED,
+            DiagnosticSeverity.WARNING,
+        )
         Log.w(
             RECOVERY_LOG_TAG,
-            "Preserved unreadable metadata file: session=$sessionId file=${original.name} " +
-                "bytes=$byteCount sha256=$sha256 reason=$reasonCode",
+            "Preserved unreadable recording metadata: bytes=$byteCount reason=$reasonCode",
         )
     }
 
@@ -944,6 +989,34 @@ internal class RecordingCatalogRepository(
             throw IOException("Recording session directory is unavailable.")
         }
         return directory
+    }
+
+    private fun deleteRetiredDirectory(directory: File) {
+        val sessionsRoot = sessionsDirectory.canonicalFile.toPath()
+        val canonicalDirectory = directory.canonicalFile.toPath()
+        if (!canonicalDirectory.startsWith(sessionsRoot) ||
+            !RETIRED_DIRECTORY_PATTERN.matches(directory.name)
+        ) {
+            throw IOException("Retired recording path is outside the app recording directory.")
+        }
+        fun deleteTree(current: File) {
+            if (Files.isSymbolicLink(current.toPath())) {
+                throw IOException("Refusing to follow a link in a retired recording folder.")
+            }
+            val canonicalCurrent = current.canonicalFile.toPath()
+            if (!canonicalCurrent.startsWith(canonicalDirectory)) {
+                throw IOException("Retired recording entry resolves outside its staged directory.")
+            }
+            val children = current.listFiles()
+                ?: if (current.isDirectory) throw IOException("Unable to inspect retired recording directory.")
+                else null
+            children?.forEach { child ->
+                if (child.isDirectory) deleteTree(child)
+                else if (!child.delete()) throw IOException("Retired recording file could not be deleted.")
+            }
+            if (!current.delete()) throw IOException("Retired recording directory could not be deleted.")
+        }
+        deleteTree(directory)
     }
 
     private fun safeRecordingFile(relativePath: String): File {
@@ -1019,6 +1092,7 @@ internal class RecordingCatalogRepository(
         const val RECOVERY_QUARANTINE_DIRECTORY = ".recovery-quarantine"
         const val RECOVERY_LOG_TAG = "EchoVaultMetadata"
         val SAFE_SESSION_ID = Regex("[A-Za-z0-9_-]+")
+        val RETIRED_DIRECTORY_PATTERN = Regex("\\.retired-[A-Za-z0-9_-]+-[0-9a-f-]{36}")
     }
 }
 

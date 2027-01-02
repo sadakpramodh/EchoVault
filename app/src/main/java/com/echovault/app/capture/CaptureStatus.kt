@@ -16,6 +16,7 @@ internal data class CaptureSnapshot(
     val storageWarning: String? = null,
     val detail: String? = null,
     val liveWaveform: List<Int> = emptyList(),
+    val lastAudioFrameElapsedRealtimeMillis: Long = 0,
 )
 
 internal object CaptureStatusStore {

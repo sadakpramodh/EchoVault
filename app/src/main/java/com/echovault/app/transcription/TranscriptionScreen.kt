@@ -2,6 +2,9 @@ package com.echovault.app.transcription
 
 import android.net.Uri
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,8 +56,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -187,6 +195,12 @@ internal fun TranscriptionScreen(
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.UI,
+                DiagnosticEvent.TRANSCRIPT_CATALOG_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultTranscripts", "Catalog load failed: ${exception.javaClass.simpleName}")
             error = "Transcripts could not be loaded. Your recordings were not changed."
         }
@@ -207,6 +221,12 @@ internal fun TranscriptionScreen(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.TRANSCRIPT_QUEUE_REFRESH_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultTranscripts", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
                 error = "Transcription status could not be refreshed."
             }
@@ -217,6 +237,12 @@ internal fun TranscriptionScreen(
         try {
             installedModels = withContext(Dispatchers.IO) { modelStager.installedModels() }
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.UI,
+                DiagnosticEvent.TRANSCRIPT_MODEL_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultTranscripts", "Installed model load failed: ${exception.javaClass.simpleName}")
             error = "Installed models could not be loaded."
         }
@@ -488,7 +514,9 @@ internal fun TranscriptionScreen(
                     ) {
                         Text(
                             message,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -514,7 +542,9 @@ internal fun TranscriptionScreen(
                     ) {
                         Text(
                             message,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -526,7 +556,12 @@ internal fun TranscriptionScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showTranscriptionTools = !showTranscriptionTools },
+                    .clickable(role = Role.Button) {
+                        showTranscriptionTools = !showTranscriptionTools
+                    }
+                    .semantics {
+                        stateDescription = if (showTranscriptionTools) "Expanded" else "Collapsed"
+                    },
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
@@ -550,11 +585,7 @@ internal fun TranscriptionScreen(
                         } else {
                             Icons.Outlined.ExpandMore
                         },
-                        contentDescription = if (showTranscriptionTools) {
-                            "Hide transcription settings and jobs"
-                        } else {
-                            "Show transcription settings and jobs"
-                        },
+                        contentDescription = null,
                     )
                 }
             }
@@ -759,7 +790,13 @@ internal fun TranscriptionScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedTranscriptId = entry.transcript.transcriptId },
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) {
+                                selectedTranscriptId = entry.transcript.transcriptId
+                            }
+                            .semantics {
+                                stateDescription = if (selectedEntry) "Selected" else "Not selected"
+                            },
                         colors = CardDefaults.cardColors(
                             containerColor = if (selectedEntry) {
                                 MaterialTheme.colorScheme.primaryContainer
@@ -853,6 +890,12 @@ internal fun TranscriptionScreen(
                             progress = (playbackPositionMillis.toFloat() / durationMillis).coerceIn(0f, 1f),
                             gaps = waveformGaps(entry),
                             placeholder = waveformPeaks == null || amplitudes.isEmpty(),
+                            accessibilityLabel =
+                                "Playback waveform for transcript segment ${entry.segment.segmentIndex}. " +
+                                    "Seekable; known gaps are indicated.",
+                            accessibilityStateDescription =
+                                "Playback position ${formatPosition(playbackPositionMillis)} of " +
+                                    formatPosition(entry.segment.durationMillis),
                             onSeek = { fraction ->
                                 val target = (fraction * entry.segment.durationMillis).toLong()
                                 playbackPositionMillis = target
@@ -910,7 +953,8 @@ internal fun TranscriptionScreen(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) {
                                             relativeStart?.let { play(entry, it) }
                                         },
                                     color = if (highlighted) {
