@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "id": "indicconformer-te",
+      "displayName": "IndicConformer Telugu",
+      "adapter": "sherpa-nemo-ctc",
+      "languageTags": ["te"],
+      "licenseId": "MIT",
+      "licenseUrl": "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "sourcePageUrl": "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "approximateSizeBytes": 650000000,
+      "expectedFiles": ["te/model.int8.onnx", "tokens.txt"]
+    },
+    {
+      "id": "indicconformer-hi",
+      "displayName": "IndicConformer Hindi",
+      "adapter": "sherpa-nemo-ctc",
+      "languageTags": ["hi"],
+      "licenseId": "MIT",
+      "licenseUrl": "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "sourcePageUrl": "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx",
+      "approximateSizeBytes": 650000000,
+      "expectedFiles": ["hi/model.int8.onnx", "tokens.txt"]
+    },
+    {
+      "id": "whisper-base-multilingual",
+      "displayName": "Whisper Base Multilingual",
+      "adapter": "sherpa-whisper",
+      "languageTags": ["en", "hi", "te", "multilingual"],
+      "licenseId": "MIT",
+      "licenseUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base",
+      "sourcePageUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base",
+      "approximateSizeBytes": 180000000,
+      "expectedFiles": [
+        "base-encoder.int8.onnx",
+        "base-decoder.int8.onnx",
+        "base-tokens.txt"
+      ]
+    }
+  ]
+}

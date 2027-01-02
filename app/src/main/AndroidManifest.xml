@@ -8,6 +8,7 @@
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
+        android:name=".EchoVaultApplication"
         android:label="EchoVault"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity

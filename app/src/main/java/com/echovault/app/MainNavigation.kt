@@ -15,6 +15,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,8 +33,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.echovault.app.capture.CaptureSnapshot
+import com.echovault.app.capture.CaptureState
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.library.LibraryScreen
+import com.echovault.app.transcription.ModelManagementScreen
+import com.echovault.app.transcription.TranscriptionScreen
 import kotlinx.coroutines.launch
 
 @UnstableApi
@@ -103,7 +107,11 @@ internal fun EchoVaultNavigation(
                 onKeyAction = onKeyAction,
                 onOpenDiagnostics = { navController.navigate(DIAGNOSTICS_ROUTE) },
                 onLibraryBlocked = onLibraryBlocked,
+                onOpenModels = { navController.navigate(MODELS_ROUTE) },
             )
+        }
+        composable(MODELS_ROUTE) {
+            ModelManagementScreen(onBack = { navController.popBackStack() })
         }
         composable(DIAGNOSTICS_ROUTE) {
             DiagnosticsScreen(
@@ -117,7 +125,17 @@ internal fun EchoVaultNavigation(
                     navController.navigate(PIN_ROUTE)
                 },
                 onDisableLock = onDisableLock,
+                onOpenTranscriptionBenchmark = if (BuildConfig.DEBUG) {
+                    { navController.navigate(TRANSCRIPTION_BENCHMARK_ROUTE) }
+                } else {
+                    null
+                },
             )
+        }
+        if (BuildConfig.DEBUG) {
+            composable(TRANSCRIPTION_BENCHMARK_ROUTE) {
+                TranscriptionBenchmarkScreen(onBack = { navController.popBackStack() })
+            }
         }
         composable(BATTERY_ROUTE) {
             BatteryGuideScreen(onBack = { navController.popBackStack() })
@@ -160,6 +178,7 @@ private fun MainShell(
     onKeyAction: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onLibraryBlocked: () -> Unit,
+    onOpenModels: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { TOP_LEVEL_PAGES })
     val scope = rememberCoroutineScope()
@@ -169,7 +188,7 @@ private fun MainShell(
             if (motionEnabled) pagerState.animateScrollToPage(page) else pagerState.scrollToPage(page)
         }
     }
-    BackHandler(enabled = activePage == LIBRARY_PAGE) {
+    BackHandler(enabled = activePage != RECORD_PAGE) {
         moveToPage(RECORD_PAGE)
     }
     Scaffold(
@@ -193,6 +212,23 @@ private fun MainShell(
                     },
                     icon = { androidx.compose.material3.Icon(Icons.Outlined.LibraryMusic, contentDescription = null) },
                     label = { Text("Library") },
+                )
+                NavigationBarItem(
+                    selected = activePage == TRANSCRIPTS_PAGE,
+                    onClick = {
+                        if (keyReady) {
+                            moveToPage(TRANSCRIPTS_PAGE)
+                        } else {
+                            onLibraryBlocked()
+                        }
+                    },
+                    icon = {
+                        androidx.compose.material3.Icon(
+                            Icons.Outlined.Subtitles,
+                            contentDescription = null,
+                        )
+                    },
+                    label = { Text("Transcripts") },
                 )
             }
         },
@@ -226,6 +262,17 @@ private fun MainShell(
                         crypto = crypto,
                         isCaptureActive = snapshot.state == com.echovault.app.capture.CaptureState.RECORDING,
                         onBack = { moveToPage(RECORD_PAGE) },
+                        onOpenModels = onOpenModels,
+                    )
+                } else {
+                    LockedLibraryPrompt()
+                }
+                TRANSCRIPTS_PAGE -> if (keyReady && crypto != null) {
+                    TranscriptionScreen(
+                        crypto = crypto,
+                        isCaptureActive = snapshot.state in ACTIVE_CAPTURE_STATES,
+                        onBack = { moveToPage(RECORD_PAGE) },
+                        onOpenModels = onOpenModels,
                     )
                 } else {
                     LockedLibraryPrompt()
@@ -252,7 +299,18 @@ private const val HOME_ROUTE = "home"
 private const val DIAGNOSTICS_ROUTE = "diagnostics"
 private const val BATTERY_ROUTE = "battery"
 private const val PIN_ROUTE = "pin"
-private const val TOP_LEVEL_PAGES = 2
+private const val MODELS_ROUTE = "models"
+private const val TRANSCRIPTION_BENCHMARK_ROUTE = "transcription-benchmark"
+private const val TOP_LEVEL_PAGES = 3
 private const val RECORD_PAGE = 0
 private const val LIBRARY_PAGE = 1
+private const val TRANSCRIPTS_PAGE = 2
 private const val NAV_TRANSITION_MILLIS = 220
+
+private val ACTIVE_CAPTURE_STATES = setOf(
+    CaptureState.STARTING,
+    CaptureState.RECORDING,
+    CaptureState.PAUSING,
+    CaptureState.PAUSED,
+    CaptureState.STOPPING,
+)

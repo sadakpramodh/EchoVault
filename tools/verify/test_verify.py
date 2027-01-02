@@ -15,6 +15,155 @@ from verify import (
 
 
 class VerifyExportTest(unittest.TestCase):
+    def test_accepts_and_checks_txt_srt_json_transcript_exports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            session_id = "transcript-session"
+            audio_path = root / "sessions" / session_id / "segment-000001.aac"
+            transcript_root = root / "transcripts" / session_id
+            audio_path.parent.mkdir(parents=True)
+            transcript_root.mkdir(parents=True)
+            audio_path.write_bytes(b"audio")
+            (transcript_root / "segment-000001.txt").write_text("Hello world", encoding="utf-8")
+            (transcript_root / "segment-000001.srt").write_text(
+                "1\n00:00:00,100 --> 00:00:00,850\nHello world\n",
+                encoding="utf-8",
+            )
+            document = {
+                "schemaVersion": 1,
+                "sessionId": session_id,
+                "segmentIndex": 1,
+                "languageTags": ["en"],
+                "modelId": "whisper-base-multilingual",
+                "modelRevision": "a" * 64,
+                "revisionCount": 2,
+                "qualityFlags": ["revision_history_present"],
+                "text": "Hello world",
+                "spans": [
+                    {
+                        "startTimeMillis": 100,
+                        "endTimeMillis": 850,
+                        "text": "Hello world",
+                        "languageTag": "en",
+                        "confidence": None,
+                    }
+                ],
+            }
+            json_path = transcript_root / "segment-000001.json"
+            json_path.write_text(json.dumps(document), encoding="utf-8")
+            file_paths = [
+                (f"sessions/{session_id}/segment-000001.aac", audio_path),
+                (f"transcripts/{session_id}/segment-000001.txt", transcript_root / "segment-000001.txt"),
+                (f"transcripts/{session_id}/segment-000001.srt", transcript_root / "segment-000001.srt"),
+                (f"transcripts/{session_id}/segment-000001.json", json_path),
+            ]
+            records = []
+            for relative_path, file_path in file_paths:
+                contents = file_path.read_bytes()
+                records.append(
+                    {
+                        "path": relative_path,
+                        "byteCount": len(contents),
+                        "sha256": hashlib.sha256(contents).hexdigest(),
+                    }
+                )
+            manifest = {
+                "schemaVersion": 1,
+                "createdWallTimeMillis": 1,
+                "encryptedBundle": False,
+                "m4aCopiesIncluded": False,
+                "files": records,
+                "segments": [
+                    {
+                        "sessionId": session_id,
+                        "segmentIndex": 1,
+                        "path": records[0]["path"],
+                        "encrypted": False,
+                    }
+                ],
+                "gaps": [],
+                "transcripts": [
+                    {
+                        "sessionId": session_id,
+                        "segmentIndex": 1,
+                        "languageTags": ["en"],
+                        "modelId": "whisper-base-multilingual",
+                        "modelRevision": "a" * 64,
+                        "revisionCount": 2,
+                        "qualityFlags": ["revision_history_present"],
+                        "txtPath": f"transcripts/{session_id}/segment-000001.txt",
+                        "srtPath": f"transcripts/{session_id}/segment-000001.srt",
+                        "jsonPath": f"transcripts/{session_id}/segment-000001.json",
+                    }
+                ],
+            }
+
+            def save_manifest() -> None:
+                manifest_bytes = json.dumps(manifest).encode("utf-8")
+                (root / "manifest.json").write_bytes(manifest_bytes)
+                (root / "manifest.sha256").write_text(
+                    f"{hashlib.sha256(manifest_bytes).hexdigest()}  manifest.json\n",
+                    encoding="ascii",
+                )
+
+            save_manifest()
+            verified = verify_export(root)
+            self.assertEqual(["en"], verified["transcripts"][0]["languageTags"])
+
+            telugu_text = "నేను ఇంటికి వెళ్తున్నాను"
+            romanized_text = "nenu intiki veltunnanu"
+            document.update(
+                schemaVersion=2,
+                languageTags=["te"],
+                modelId="indicconformer-te",
+                text=telugu_text,
+                romanizedText=romanized_text,
+            )
+            document["spans"][0].update(
+                text=telugu_text,
+                languageTag="te",
+                romanizedText=romanized_text,
+            )
+            json_path.write_text(json.dumps(document), encoding="utf-8")
+            (transcript_root / "segment-000001.txt").write_text(
+                f"{telugu_text}\n\nRomanized:\n{romanized_text}",
+                encoding="utf-8",
+            )
+            (transcript_root / "segment-000001.srt").write_text(
+                f"1\n00:00:00,100 --> 00:00:00,850\n{telugu_text}\n{romanized_text}\n",
+                encoding="utf-8",
+            )
+            manifest["transcripts"][0].update(
+                languageTags=["te"],
+                modelId="indicconformer-te",
+            )
+            manifest["files"] = []
+            for relative_path, file_path in file_paths:
+                contents = file_path.read_bytes()
+                manifest["files"].append(
+                    {
+                        "path": relative_path,
+                        "byteCount": len(contents),
+                        "sha256": hashlib.sha256(contents).hexdigest(),
+                    }
+                )
+            save_manifest()
+            verified = verify_export(root)
+            self.assertEqual(["te"], verified["transcripts"][0]["languageTags"])
+
+            manifest["encryptedBundle"] = True
+            manifest["segments"][0]["encrypted"] = True
+            save_manifest()
+            with self.assertRaisesRegex(VerificationError, "Encrypted bundles cannot include plaintext transcripts"):
+                verify_export(root)
+
+            manifest["encryptedBundle"] = False
+            manifest["segments"][0]["encrypted"] = False
+            save_manifest()
+            (transcript_root / "segment-000001.srt").write_text("tampered", encoding="utf-8")
+            with self.assertRaisesRegex(VerificationError, "Byte count mismatch|SHA-256 mismatch"):
+                verify_export(root)
+
     def test_accepts_manifest_and_rechecks_every_exported_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

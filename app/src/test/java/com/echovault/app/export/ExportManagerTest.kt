@@ -16,6 +16,117 @@ import org.junit.Test
 
 class ExportManagerTest {
     @Test
+    fun transcriptExportsIncludeVerifiedTxtSrtJsonAndManifestMetadata() {
+        val root = Files.createTempDirectory("echovault-transcript-export-test").toFile()
+        val sessionId = "transcript-session"
+        val segmentDirectory = File(File(root, "source"), sessionId).apply { mkdirs() }
+        val sourceFile = File(segmentDirectory, "segment-000001.aac").apply {
+            writeBytes(byteArrayOf(1, 2, 3, 4))
+        }
+        val transcriptText = "నేను ఇంటికి వెళ్తున్నాను"
+        val romanizedTranscriptText = "nenu intiki veltunnanu"
+        val segment = ExportSourceSegment(
+            sessionId = sessionId,
+            segmentIndex = 1,
+            sourceFile = sourceFile,
+            sessionStartedWallTimeMillis = 1_000,
+            sessionStartedElapsedRealtimeNanos = 1_000_000_000,
+            startWallTimeMillis = 1_000,
+            startElapsedRealtimeNanos = 1_000_000_000,
+            timeZoneId = "UTC",
+            sampleCount = 16_000,
+            sampleRateHz = 16_000,
+            durationMillis = 1_000,
+            expectedSourceSha256 = DurableFileOperations.sha256(sourceFile),
+        )
+        val transcript = ExportSourceTranscript(
+            sessionId = sessionId,
+            segmentIndex = 1,
+            languageTags = listOf("te"),
+            modelId = "indicconformer-te",
+            modelRevision = "a".repeat(64),
+            revisionCount = 2,
+            qualityFlags = listOf("revision_history_present"),
+            text = transcriptText,
+            spans = listOf(
+                ExportTranscriptSpan(
+                    startTimeMillis = 100,
+                    endTimeMillis = 850,
+                    text = transcriptText,
+                    languageTag = "te",
+                    confidence = null,
+                ),
+            ),
+        )
+        val exportRoot = File(root, "export")
+        try {
+            val result = ExportManager(
+                FileExportTarget(exportRoot),
+                SessionCrypto.generate(),
+                byteArrayOf(),
+                2_000,
+            ).export(
+                sourceSegments = listOf(segment),
+                sourceGaps = emptyList(),
+                encryptedBundle = false,
+                sourceTranscripts = listOf(transcript),
+            )
+
+            val transcriptRoot = File(exportRoot, "transcripts/$sessionId")
+            assertEquals(
+                "$transcriptText\n\nRomanized:\n$romanizedTranscriptText",
+                File(transcriptRoot, "segment-000001.txt").readText(),
+            )
+            assertEquals(
+                "1\n00:00:00,100 --> 00:00:00,850\n" +
+                    "$transcriptText\n$romanizedTranscriptText\n",
+                File(transcriptRoot, "segment-000001.srt").readText(),
+            )
+            val manifest = Json.decodeFromString(
+                ExportManifest.serializer(),
+                File(exportRoot, "manifest.json").readText(),
+            )
+            val transcriptRecord = manifest.transcripts.single()
+            assertEquals(listOf("te"), transcriptRecord.languageTags)
+            assertEquals(listOf("revision_history_present"), transcriptRecord.qualityFlags)
+            assertEquals(2, transcriptRecord.revisionCount)
+            assertEquals(1, result.transcriptCount)
+            val document = Json.decodeFromString(
+                ExportTranscriptDocument.serializer(),
+                File(transcriptRoot, "segment-000001.json").readText(),
+            )
+            assertEquals(transcript.text, document.text)
+            assertEquals(2, document.schemaVersion)
+            assertEquals(romanizedTranscriptText, document.romanizedText)
+            assertEquals(
+                transcript.spans.map { it.copy(romanizedText = romanizedTranscriptText) },
+                document.spans,
+            )
+            manifest.files.forEach { record ->
+                val file = File(exportRoot, record.path)
+                assertEquals(record.byteCount, file.length())
+                assertEquals(record.sha256, file.readBytes().sha256())
+            }
+
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                ExportManager(
+                    FileExportTarget(File(root, "encrypted")),
+                    SessionCrypto.generate(),
+                    byteArrayOf(1),
+                    2_000,
+                ).export(
+                    sourceSegments = listOf(segment),
+                    sourceGaps = emptyList(),
+                    encryptedBundle = true,
+                    sourceTranscripts = listOf(transcript),
+                )
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun decryptedAndEncryptedExportsAreReadBackVerifiedAndManifested() {
         val root = Files.createTempDirectory("echovault-export-test").toFile()
         val sessionId = "export-session"

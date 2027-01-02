@@ -8,6 +8,7 @@ import base64
 import getpass
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,9 @@ from typing import Any
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 SAFE_PATH_PATTERN = re.compile(r"^[A-Za-z0-9._/-]+$")
 SAFE_SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+LANGUAGE_TAG_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,35}$")
+QUALITY_FLAG_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+MODEL_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 KEY_ENVELOPE_PATH = "keys/recording-keyset.json"
 KEYSET_PASSPHRASE_AAD = b"com.echovault:keyset:passphrase:v1"
 MAX_KEY_ENVELOPE_BYTES = 64 * 1024
@@ -44,6 +48,39 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise VerificationError(f"{path.name} must contain a JSON object.")
     return value
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise VerificationError(f"Cannot read {path.name}: {error}") from error
+
+
+def _srt_timestamp(milliseconds: int) -> str:
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    seconds, millis = divmod(remainder, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def _render_srt(spans: list[dict[str, Any]], include_romanized: bool = False) -> str:
+    ordered = sorted(
+        spans,
+        key=lambda span: (span["startTimeMillis"], span["endTimeMillis"]),
+    )
+    blocks = []
+    for index, span in enumerate(ordered, start=1):
+        text = span["text"].replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+        if include_romanized:
+            romanized_text = span["romanizedText"].replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+            if romanized_text != text:
+                text = f"{text}\n{romanized_text}"
+        blocks.append(
+            f"{index}\n{_srt_timestamp(span['startTimeMillis'])} --> "
+            f"{_srt_timestamp(span['endTimeMillis'])}\n{text}"
+        )
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
 def _safe_file(root: Path, relative_path: str) -> Path:
@@ -106,8 +143,14 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
     files = manifest.get("files")
     segments = manifest.get("segments")
     gaps = manifest.get("gaps")
-    if not isinstance(files, list) or not isinstance(segments, list) or not isinstance(gaps, list):
-        raise VerificationError("Manifest files, segments, and gaps must be arrays.")
+    transcripts = manifest.get("transcripts", [])
+    if (
+        not isinstance(files, list)
+        or not isinstance(segments, list)
+        or not isinstance(gaps, list)
+        or not isinstance(transcripts, list)
+    ):
+        raise VerificationError("Manifest files, segments, gaps, and transcripts must be arrays.")
 
     verified_paths: set[str] = set()
     for record in files:
@@ -187,6 +230,130 @@ def verify_export(export_folder: Path) -> dict[str, Any]:
             or not isinstance(gap.get("reason"), str)
         ):
             raise VerificationError("Invalid gap metadata in manifest.")
+
+    if manifest["encryptedBundle"] and transcripts:
+        raise VerificationError("Encrypted bundles cannot include plaintext transcripts.")
+    transcript_keys: set[tuple[str, int]] = set()
+    declared_transcript_paths: set[str] = set()
+    for transcript in transcripts:
+        if not isinstance(transcript, dict):
+            raise VerificationError("Manifest transcript records must be objects.")
+        session_id = transcript.get("sessionId")
+        segment_index = transcript.get("segmentIndex")
+        language_tags = transcript.get("languageTags")
+        model_id = transcript.get("modelId")
+        model_revision = transcript.get("modelRevision")
+        revision_count = transcript.get("revisionCount")
+        quality_flags = transcript.get("qualityFlags")
+        if (
+            not isinstance(session_id, str)
+            or not SAFE_SESSION_ID_PATTERN.fullmatch(session_id)
+            or not isinstance(segment_index, int)
+            or isinstance(segment_index, bool)
+            or segment_index <= 0
+            or (session_id, segment_index) not in segment_keys
+            or not isinstance(language_tags, list)
+            or not language_tags
+            or any(not isinstance(tag, str) or not LANGUAGE_TAG_PATTERN.fullmatch(tag) for tag in language_tags)
+            or not isinstance(model_id, str)
+            or not MODEL_ID_PATTERN.fullmatch(model_id)
+            or not isinstance(model_revision, str)
+            or not SHA256_PATTERN.fullmatch(model_revision)
+            or not isinstance(revision_count, int)
+            or isinstance(revision_count, bool)
+            or revision_count < 0
+            or not isinstance(quality_flags, list)
+            or any(
+                not isinstance(flag, str) or not QUALITY_FLAG_PATTERN.fullmatch(flag)
+                for flag in quality_flags
+            )
+        ):
+            raise VerificationError("Invalid transcript metadata in manifest.")
+        transcript_key = (session_id, segment_index)
+        if transcript_key in transcript_keys:
+            raise VerificationError(f"Duplicate transcript entry: {session_id}/{segment_index}")
+        transcript_keys.add(transcript_key)
+
+        base_path = f"transcripts/{session_id}/segment-{segment_index:06d}"
+        paths = {
+            "txtPath": f"{base_path}.txt",
+            "srtPath": f"{base_path}.srt",
+            "jsonPath": f"{base_path}.json",
+        }
+        for field, expected_path in paths.items():
+            relative_path = transcript.get(field)
+            if relative_path != expected_path or relative_path not in verified_paths:
+                raise VerificationError(f"Transcript references an unverified {field}.")
+            _safe_file(root, relative_path)
+            declared_transcript_paths.add(relative_path)
+
+        document = _read_json(_safe_file(root, paths["jsonPath"]))
+        document_version = document.get("schemaVersion")
+        if (
+            document_version not in (1, 2)
+            or document.get("sessionId") != session_id
+            or document.get("segmentIndex") != segment_index
+            or document.get("languageTags") != language_tags
+            or document.get("modelId") != model_id
+            or document.get("modelRevision") != model_revision
+            or document.get("revisionCount") != revision_count
+            or document.get("qualityFlags") != quality_flags
+            or not isinstance(document.get("text"), str)
+            or not isinstance(document.get("spans"), list)
+            or (document_version == 2 and not isinstance(document.get("romanizedText"), str))
+        ):
+            raise VerificationError("Transcript JSON does not match its manifest metadata.")
+        spans = document["spans"]
+        for span in spans:
+            if not isinstance(span, dict):
+                raise VerificationError("Transcript spans must be objects.")
+            start = span.get("startTimeMillis")
+            end = span.get("endTimeMillis")
+            confidence = span.get("confidence")
+            language_tag = span.get("languageTag")
+            if (
+                not isinstance(start, int)
+                or isinstance(start, bool)
+                or start < 0
+                or not isinstance(end, int)
+                or isinstance(end, bool)
+                or end <= start
+                or not isinstance(span.get("text"), str)
+                or not span["text"]
+                or (
+                    document_version == 2
+                    and not isinstance(span.get("romanizedText"), str)
+                )
+                or (language_tag is not None and (
+                    not isinstance(language_tag, str)
+                    or not LANGUAGE_TAG_PATTERN.fullmatch(language_tag)
+                ))
+                or (confidence is not None and (
+                    isinstance(confidence, bool)
+                    or not isinstance(confidence, (int, float))
+                    or not math.isfinite(confidence)
+                    or not 0 <= confidence <= 1
+                ))
+            ):
+                raise VerificationError("Invalid transcript span metadata.")
+        expected_txt = document["text"]
+        if document_version == 2 and document["romanizedText"] != document["text"]:
+            expected_txt = (
+                f"{document['text']}\n\nRomanized:\n{document['romanizedText']}"
+            )
+        if _read_text(_safe_file(root, paths["txtPath"])) != expected_txt:
+            raise VerificationError("Transcript TXT does not match the JSON transcript.")
+        if _read_text(_safe_file(root, paths["srtPath"])) != _render_srt(
+            spans,
+            include_romanized=document_version == 2,
+        ):
+            raise VerificationError("Transcript SRT does not match the JSON timestamps and text.")
+
+    unlisted_transcript_paths = {
+        path for path in verified_paths if path.startswith("transcripts/")
+    } - declared_transcript_paths
+    if unlisted_transcript_paths:
+        raise VerificationError("Export contains transcript files not listed in the manifest.")
 
     if not segments:
         raise VerificationError("Manifest contains no audio segments.")

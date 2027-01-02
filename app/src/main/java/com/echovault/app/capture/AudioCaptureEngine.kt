@@ -28,7 +28,7 @@ internal class AudioCaptureEngine(
     private val appContext = context.applicationContext
     private val recordingsDirectory = File(appContext.filesDir, "sessions")
     private val keyManager = LocalKeyManager(File(appContext.filesDir, "keys/recording-keyset.json"))
-    private val catalog = RecordingCatalogRepository(appContext)
+    private lateinit var catalog: RecordingCatalogRepository
     private val gapPersistence: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "echovault-gap-persistence")
     }
@@ -58,7 +58,7 @@ internal class AudioCaptureEngine(
         val crypto = keyManager.unlockWithDeviceKey()
             ?: throw IOException("Set up a recovery passphrase before starting a recording.")
         activeCrypto = crypto
-        catalog.setCrypto(crypto)
+        catalog = RecordingCatalogRepository(appContext, crypto)
         val recoveryManager = RecoveryManager(recordingsDirectory, crypto)
         val recoveryOutcomes = recoveryManager.recover(SystemClock.elapsedRealtimeNanos())
         catalog.initialize()
