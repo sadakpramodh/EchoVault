@@ -14,20 +14,61 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
 import com.echovault.app.MainActivity
 import com.echovault.app.R
 import com.echovault.app.capture.CaptureService
+import com.echovault.app.recordAppDiagnostic
+import kotlinx.coroutines.CancellationException
 
 internal class ScheduledCapturePromptWorker(
     context: Context,
     workerParams: WorkerParameters,
 ) : CoroutineWorker(context, workerParams) {
     override suspend fun doWork(): Result {
-        val preferences = EchoVaultPreferences(applicationContext)
-        if (!preferences.scheduledDailyPromptEnabled()) return Result.success()
-        if (!notificationsAvailable()) return Result.retry()
-        ensureNotificationChannel()
-        return if (postPrompt()) Result.success() else Result.retry()
+        try {
+            val preferences = EchoVaultPreferences(applicationContext)
+            if (!preferences.scheduledDailyPromptEnabled()) return Result.success()
+            if (!notificationsAvailable()) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.SCHEDULED_CAPTURE_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
+                return Result.retry()
+            }
+            ensureNotificationChannel()
+            return if (postPrompt()) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.SCHEDULED_CAPTURE_PROMPT_POSTED,
+                    DiagnosticSeverity.INFO,
+                )
+                Result.success()
+            } else {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.SCHEDULED_CAPTURE_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
+                Result.retry()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.SCHEDULER,
+                DiagnosticEvent.SCHEDULED_CAPTURE_WORK_FAILED,
+                failure = exception,
+            )
+            throw exception
+        }
     }
 
     private fun notificationsAvailable(): Boolean {

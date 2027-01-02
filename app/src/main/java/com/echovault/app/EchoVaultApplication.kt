@@ -33,6 +33,13 @@ class EchoVaultApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installUncaughtExceptionLogger()
+        recordAppDiagnostic(
+            this,
+            DiagnosticComponent.APPLICATION,
+            DiagnosticEvent.APPLICATION_STARTED,
+            DiagnosticSeverity.INFO,
+        )
         try {
             val preferences = EchoVaultPreferences(this)
             if (preferences.retentionDays() != null) {
@@ -45,7 +52,13 @@ class EchoVaultApplication : Application() {
                 ScheduledCapturePromptScheduler(this).schedule()
             }
         } catch (exception: Exception) {
-            Log.e(TAG, "Retention work could not be scheduled: ${exception.javaClass.simpleName}")
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.SCHEDULER,
+                DiagnosticEvent.APPLICATION_SCHEDULER_SETUP_FAILED,
+                failure = exception,
+            )
+            Log.e(TAG, "Background work could not be scheduled: ${exception.javaClass.simpleName}")
         }
         startAutomaticTranscriptionObserver()
     }
@@ -53,6 +66,23 @@ class EchoVaultApplication : Application() {
     override fun onTerminate() {
         observerScope.cancel()
         super.onTerminate()
+    }
+
+    private fun installUncaughtExceptionLogger() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler() ?: return
+        Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
+            try {
+                recordAppDiagnostic(
+                    this,
+                    DiagnosticComponent.APPLICATION,
+                    DiagnosticEvent.UNCAUGHT_EXCEPTION,
+                    DiagnosticSeverity.FATAL,
+                    failure,
+                )
+            } finally {
+                previousHandler.uncaughtException(thread, failure)
+            }
+        }
     }
 
     private fun startAutomaticTranscriptionObserver() {
@@ -92,6 +122,12 @@ class EchoVaultApplication : Application() {
                 }
             },
             onFailure = { exception ->
+                recordAppDiagnostic(
+                    this,
+                    DiagnosticComponent.TRANSCRIPTION,
+                    DiagnosticEvent.AUTO_TRANSCRIPTION_OBSERVER_FAILED,
+                    failure = exception,
+                )
                 Log.e(TAG, "Automatic transcription observer failed: ${exception.javaClass.simpleName}")
             },
         )
@@ -112,6 +148,12 @@ class EchoVaultApplication : Application() {
                         observer.scanOnce()
                     }
                 } catch (exception: Exception) {
+                    recordAppDiagnostic(
+                        this@EchoVaultApplication,
+                        DiagnosticComponent.TRANSCRIPTION,
+                        DiagnosticEvent.AUTO_TRANSCRIPTION_SCAN_FAILED,
+                        failure = exception,
+                    )
                     Log.e(TAG, "Automatic transcription catalog scan failed: ${exception.javaClass.simpleName}")
                 }
                 delay(OBSERVER_INTERVAL_MILLIS)

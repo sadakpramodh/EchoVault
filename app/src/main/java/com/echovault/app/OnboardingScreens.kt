@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,11 @@ import com.echovault.app.security.AppLockManager
 import java.io.File
 import java.util.Locale
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ConsentScreen(onAccept: () -> Unit) {
@@ -336,6 +342,22 @@ internal fun DiagnosticsScreen(
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     var confirmDisable by remember { mutableStateOf(false) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var recentDiagnosticEvents by remember { mutableStateOf<List<AppDiagnosticRecord>>(emptyList()) }
+    var diagnosticHistoryUnavailable by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        try {
+            recentDiagnosticEvents = withContext(Dispatchers.IO) {
+                AppDiagnosticLog(File(context.filesDir, APP_DIAGNOSTIC_LOG_FILE_NAME))
+                    .readRecent()
+                    .takeLast(12)
+                    .asReversed()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            diagnosticHistoryUnavailable = true
+        }
+    }
     val diagnosticsExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -360,6 +382,9 @@ internal fun DiagnosticsScreen(
                         appLockEnabled = appLockEnabled,
                         batteryOptimizationRestrictsApp =
                             !powerManager.isIgnoringBatteryOptimizations(context.packageName),
+                        applicationEvents = AppDiagnosticLog(
+                            File(context.filesDir, APP_DIAGNOSTIC_LOG_FILE_NAME),
+                        ).readRecent(),
                         captureEvents = CaptureEventLog(
                             File(context.filesDir, "capture-events.jsonl"),
                         ).readRecent(),
@@ -368,7 +393,7 @@ internal fun DiagnosticsScreen(
                 val output = context.contentResolver.openOutputStream(uri)
                     ?: throw IOException("The selected diagnostics destination is unavailable.")
                 output.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
-                exportStatus = "Diagnostics exported without audio or transcript text."
+                exportStatus = "Diagnostics exported without audio or transcript contents."
             } catch (exception: IOException) {
                 exportStatus = "Diagnostics could not be exported."
             } catch (exception: SecurityException) {
@@ -411,9 +436,14 @@ internal fun DiagnosticsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Icon(
+                        Icons.Outlined.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                     Text(
-                        "No audio, transcript, recording name, or recording timestamp is included here.",
+                        "Recent app and background-work events include times, error types and code locations. " +
+                            "No audio, transcript text, exception messages, recording names, or recording IDs are included.",
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -451,6 +481,42 @@ internal fun DiagnosticsScreen(
                 Icon(Icons.Outlined.Info, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
                 Text("Export diagnostics")
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent app events", style = MaterialTheme.typography.titleMedium)
+                when {
+                    diagnosticHistoryUnavailable -> Text(
+                        "Diagnostic history could not be read.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    recentDiagnosticEvents.isEmpty() -> Text(
+                        "No app events have been recorded yet.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> recentDiagnosticEvents.forEach { event ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(event.wallTimeMillis))} · " +
+                                    "${event.severity.name} · ${event.component.name.lowercase(Locale.ROOT)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                event.event.name.lowercase(Locale.ROOT).replace('_', ' '),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            event.exceptions.firstOrNull()?.let { failure ->
+                                Text(
+                                    "Error type: ${failure.type}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
             exportStatus?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

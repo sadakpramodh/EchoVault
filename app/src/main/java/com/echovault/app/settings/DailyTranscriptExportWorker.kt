@@ -5,6 +5,10 @@ import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.crypto.LocalKeyManager
 import com.echovault.app.storage.RecordingCatalogRepository
 import com.echovault.app.storage.TranscriptEntity
@@ -27,12 +31,44 @@ internal class DailyTranscriptExportWorker(
             val preferences = EchoVaultPreferences(applicationContext)
             if (!preferences.dailyTranscriptExportEnabled()) return@withContext Result.success()
             val folderUri = preferences.dailyTranscriptExportFolder()
-                ?: return@withContext Result.retry()
+                ?: run {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.EXPORT,
+                        DiagnosticEvent.DAILY_EXPORT_WORK_RETRY_DESTINATION_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
             val root = DocumentFile.fromTreeUri(applicationContext, folderUri)
-                ?: return@withContext Result.retry()
-            if (!root.isDirectory) return@withContext Result.retry()
+                ?: run {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.EXPORT,
+                        DiagnosticEvent.DAILY_EXPORT_WORK_RETRY_DESTINATION_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
+            if (!root.isDirectory) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.EXPORT,
+                    DiagnosticEvent.DAILY_EXPORT_WORK_RETRY_DESTINATION_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
+                return@withContext Result.retry()
+            }
             val crypto = LocalKeyManager(File(applicationContext.filesDir, KEYSET_PATH))
-                .unlockWithDeviceKey() ?: return@withContext Result.retry()
+                .unlockWithDeviceKey() ?: run {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.EXPORT,
+                        DiagnosticEvent.DAILY_EXPORT_WORK_RETRY_KEY_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
             val repository = RecordingCatalogRepository(applicationContext, crypto).also {
                 it.initialize()
             }
@@ -67,6 +103,12 @@ internal class DailyTranscriptExportWorker(
             }
             Result.success()
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.EXPORT,
+                DiagnosticEvent.DAILY_EXPORT_WORK_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Daily transcript export failed: ${exception.javaClass.simpleName}")
             Result.retry()
         }

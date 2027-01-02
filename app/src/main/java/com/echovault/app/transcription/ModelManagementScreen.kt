@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +113,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.MODEL,
+                    DiagnosticEvent.MODEL_IMPORT_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultModels", "Model import failed: ${exception.javaClass.simpleName}")
                 error = exception.message ?: "The selected model could not be imported."
             } finally {
@@ -143,6 +152,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
         try {
             reloadInventory()
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.MODEL,
+                DiagnosticEvent.MODEL_CATALOG_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultModels", "Model catalog load failed: ${exception.javaClass.simpleName}")
             error = "The model catalog or installed-model inventory could not be loaded."
         }
@@ -488,6 +503,12 @@ internal fun ModelManagementScreen(onBack: () -> Unit) {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (exception: Exception) {
+                                recordAppDiagnostic(
+                                    context,
+                                    DiagnosticComponent.MODEL,
+                                    DiagnosticEvent.MODEL_DELETE_FAILED,
+                                    failure = exception,
+                                )
                                 Log.e("EchoVaultModels", "Model deletion failed: ${exception.javaClass.simpleName}")
                                 error = exception.message ?: "The model could not be deleted."
                             }

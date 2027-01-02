@@ -15,6 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.MainActivity
 import com.echovault.app.R
 import com.echovault.app.crypto.LocalKeyManager
@@ -34,7 +38,15 @@ internal class RecoveryPromptWorker(
                 return@withContext Result.success()
             }
             val crypto = LocalKeyManager(File(applicationContext.filesDir, KEYSET_PATH))
-                .unlockWithDeviceKey() ?: return@withContext Result.retry()
+                .unlockWithDeviceKey() ?: run {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.SCHEDULER,
+                        DiagnosticEvent.RECOVERY_PROMPT_WORK_RETRY_KEY_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
             val repository = RecordingCatalogRepository(applicationContext, crypto).also {
                 it.initialize()
             }
@@ -42,11 +54,33 @@ internal class RecoveryPromptWorker(
                 it.state == PersistedSessionState.RECOVERY_NEEDED
             }
             if (!needsRecovery) return@withContext Result.success()
-            if (!notificationsAvailable()) return@withContext Result.retry()
+            if (!notificationsAvailable()) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.RECOVERY_PROMPT_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
+                return@withContext Result.retry()
+            }
             ensureNotificationChannel()
-            if (!postRecoveryPrompt()) return@withContext Result.retry()
+            if (!postRecoveryPrompt()) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.RECOVERY_PROMPT_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
+                return@withContext Result.retry()
+            }
             Result.success()
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.SCHEDULER,
+                DiagnosticEvent.RECOVERY_PROMPT_WORK_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Recovery reminder failed: ${exception.javaClass.simpleName}")
             Result.retry()
         }

@@ -2,6 +2,9 @@ package com.echovault.app.transcription
 
 import android.net.Uri
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -192,6 +195,12 @@ internal fun TranscriptionScreen(
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.UI,
+                DiagnosticEvent.TRANSCRIPT_CATALOG_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultTranscripts", "Catalog load failed: ${exception.javaClass.simpleName}")
             error = "Transcripts could not be loaded. Your recordings were not changed."
         }
@@ -212,6 +221,12 @@ internal fun TranscriptionScreen(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.TRANSCRIPT_QUEUE_REFRESH_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultTranscripts", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
                 error = "Transcription status could not be refreshed."
             }
@@ -222,6 +237,12 @@ internal fun TranscriptionScreen(
         try {
             installedModels = withContext(Dispatchers.IO) { modelStager.installedModels() }
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                context,
+                DiagnosticComponent.UI,
+                DiagnosticEvent.TRANSCRIPT_MODEL_LOAD_FAILED,
+                failure = exception,
+            )
             Log.e("EchoVaultTranscripts", "Installed model load failed: ${exception.javaClass.simpleName}")
             error = "Installed models could not be loaded."
         }

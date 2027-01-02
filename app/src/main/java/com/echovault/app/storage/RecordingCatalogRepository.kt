@@ -2,6 +2,10 @@ package com.echovault.app.storage
 
 import android.content.Context
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.crypto.RecordingAssociatedData
 import com.echovault.app.crypto.SessionCrypto
 import com.echovault.app.transcription.TranscriptionJob
@@ -946,10 +950,15 @@ internal class RecordingCatalogRepository(
                 createdAtMillis = System.currentTimeMillis().coerceAtLeast(0),
             ),
         )
+        recordAppDiagnostic(
+            appContext,
+            DiagnosticComponent.STORAGE,
+            DiagnosticEvent.CATALOG_METADATA_QUARANTINED,
+            DiagnosticSeverity.WARNING,
+        )
         Log.w(
             RECOVERY_LOG_TAG,
-            "Preserved unreadable metadata file: session=$sessionId file=${original.name} " +
-                "bytes=$byteCount sha256=$sha256 reason=$reasonCode",
+            "Preserved unreadable recording metadata: bytes=$byteCount reason=$reasonCode",
         )
     }
 

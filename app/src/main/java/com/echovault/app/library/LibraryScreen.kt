@@ -2,6 +2,9 @@ package com.echovault.app.library
 
 import android.net.Uri
 import android.util.Log
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.recordAppDiagnostic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -328,6 +331,12 @@ internal fun LibraryScreen(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.LIBRARY_CATALOG_LOAD_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultLibrary", "Catalog load failed: ${exception.javaClass.simpleName}")
                 error = "The recording library could not be loaded. Your recordings were not changed."
             }
@@ -346,6 +355,12 @@ internal fun LibraryScreen(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    context,
+                    DiagnosticComponent.UI,
+                    DiagnosticEvent.LIBRARY_QUEUE_REFRESH_FAILED,
+                    failure = exception,
+                )
                 Log.e("EchoVaultLibrary", "Transcription queue refresh failed: ${exception.javaClass.simpleName}")
                 error = "Transcription status could not be refreshed."
             }

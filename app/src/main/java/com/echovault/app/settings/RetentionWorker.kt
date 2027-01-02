@@ -15,6 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.MainActivity
 import com.echovault.app.R
 import com.echovault.app.crypto.LocalKeyManager
@@ -32,7 +36,15 @@ internal class RetentionWorker(
             val preferences = EchoVaultPreferences(applicationContext)
             val retentionDays = preferences.retentionDays() ?: return@withContext Result.success()
             val crypto = LocalKeyManager(File(applicationContext.filesDir, KEYSET_PATH))
-                .unlockWithDeviceKey() ?: return@withContext Result.retry()
+                .unlockWithDeviceKey() ?: run {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.SCHEDULER,
+                        DiagnosticEvent.RETENTION_WORK_RETRY_KEY_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
             val repository = RecordingCatalogRepository(applicationContext, crypto).also {
                 it.initialize()
             }
@@ -48,12 +60,26 @@ internal class RetentionWorker(
                 ) == RetentionAction.REMIND
             }
             if (reminderActions.isNotEmpty() && !notificationsAvailable()) {
+                recordAppDiagnostic(
+                    applicationContext,
+                    DiagnosticComponent.SCHEDULER,
+                    DiagnosticEvent.RETENTION_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING,
+                )
                 return@withContext Result.retry()
             }
             if (reminderActions.isNotEmpty()) ensureNotificationChannel()
             reminderActions.forEach { session ->
                 if (isStopped) return@withContext Result.retry()
-                if (!postDeletionReminder(session.sessionId)) return@withContext Result.retry()
+                if (!postDeletionReminder(session.sessionId)) {
+                    recordAppDiagnostic(
+                        applicationContext,
+                        DiagnosticComponent.SCHEDULER,
+                        DiagnosticEvent.RETENTION_WORK_RETRY_NOTIFICATIONS_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING,
+                    )
+                    return@withContext Result.retry()
+                }
                 preferences.markRetentionReminderSent(session.sessionId, now)
             }
 
@@ -77,6 +103,12 @@ internal class RetentionWorker(
             }
             Result.success()
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.SCHEDULER,
+                DiagnosticEvent.RETENTION_WORK_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Recording retention maintenance failed: ${exception.javaClass.simpleName}")
             Result.retry()
         }

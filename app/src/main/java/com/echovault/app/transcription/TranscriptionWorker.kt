@@ -7,6 +7,10 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.WorkerParameters
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.crypto.LocalKeyManager
 import com.echovault.app.storage.AudioSegmentEntity
 import com.echovault.app.storage.RecordingCatalogRepository
@@ -26,14 +30,36 @@ internal class TranscriptionWorker(
         val jobId = inputData.getString(TranscriptionWorkScheduler.INPUT_JOB_ID)
             ?.takeIf { JOB_ID_PATTERN.matches(it) }
             ?: return@withContext terminalFailure(INVALID_JOB)
-        if (shouldBackOffForThermalState()) return@withContext Result.retry()
-        if (!RUNNING_JOB.compareAndSet(false, true)) return@withContext Result.retry()
+        if (shouldBackOffForThermalState()) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_DEFERRED_THERMAL,
+                DiagnosticSeverity.WARNING,
+            )
+            return@withContext Result.retry()
+        }
+        if (!RUNNING_JOB.compareAndSet(false, true)) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_RETRY_ALREADY_RUNNING,
+                DiagnosticSeverity.WARNING,
+            )
+            return@withContext Result.retry()
+        }
 
         try {
             processJob(jobId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Transcription worker failed: ${exception.javaClass.simpleName}")
             if (failJob(jobId, WORKER_FAILED)) {
                 terminalFailure(WORKER_FAILED)
@@ -47,7 +73,15 @@ internal class TranscriptionWorker(
 
     private suspend fun processJob(jobId: String): Result {
         val keyManager = LocalKeyManager(File(applicationContext.filesDir, KEYSET_PATH))
-        val crypto = keyManager.unlockWithDeviceKey() ?: return Result.retry()
+        val crypto = keyManager.unlockWithDeviceKey() ?: run {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_RETRY_KEY_UNAVAILABLE,
+                DiagnosticSeverity.WARNING,
+            )
+            return Result.retry()
+        }
         val repository = RecordingCatalogRepository(applicationContext, crypto)
         repository.initialize()
         val queue = TranscriptionQueue(repository)
@@ -68,6 +102,12 @@ internal class TranscriptionWorker(
         if (job.state != TranscriptionJobState.QUEUED ||
             !repository.tryStart(jobId, System.currentTimeMillis())
         ) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_RETRY_ALREADY_RUNNING,
+                DiagnosticSeverity.WARNING,
+            )
             return Result.retry()
         }
 
@@ -120,8 +160,23 @@ internal class TranscriptionWorker(
                         PipelineOutcome.COMPLETED,
                         PipelineOutcome.CANCELLED,
                         -> Result.success()
-                        PipelineOutcome.FAILED -> terminalFailure(RECOGNITION_FAILED)
-                        PipelineOutcome.ALREADY_RUNNING -> Result.retry()
+                        PipelineOutcome.FAILED -> {
+                            recordAppDiagnostic(
+                                applicationContext,
+                                DiagnosticComponent.TRANSCRIPTION,
+                                DiagnosticEvent.TRANSCRIPTION_WORKER_FAILED,
+                            )
+                            terminalFailure(RECOGNITION_FAILED)
+                        }
+                        PipelineOutcome.ALREADY_RUNNING -> {
+                            recordAppDiagnostic(
+                                applicationContext,
+                                DiagnosticComponent.TRANSCRIPTION,
+                                DiagnosticEvent.TRANSCRIPTION_WORKER_RETRY_ALREADY_RUNNING,
+                                DiagnosticSeverity.WARNING,
+                            )
+                            Result.retry()
+                        }
                     }
                 } finally {
                     (recognizer as? AutoCloseable)?.close()
@@ -132,9 +187,21 @@ internal class TranscriptionWorker(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: JobFailure) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_FAILED,
+                failure = failure,
+            )
             repository.fail(jobId, failure.errorCode, System.currentTimeMillis())
             terminalFailure(failure.errorCode)
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_WORKER_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Transcription processing failed: ${exception.javaClass.simpleName}")
             repository.fail(jobId, processingErrorCode(exception), System.currentTimeMillis())
             terminalFailure(processingErrorCode(exception))
@@ -155,6 +222,12 @@ internal class TranscriptionWorker(
             val repository = RecordingCatalogRepository(applicationContext, crypto)
             return repository.fail(jobId, errorCode, System.currentTimeMillis())
         } catch (exception: Exception) {
+            recordAppDiagnostic(
+                applicationContext,
+                DiagnosticComponent.TRANSCRIPTION,
+                DiagnosticEvent.TRANSCRIPTION_STATE_SAVE_FAILED,
+                failure = exception,
+            )
             Log.e(TAG, "Transcription failure state could not be saved: ${exception.javaClass.simpleName}")
             return false
         }

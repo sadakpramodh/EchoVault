@@ -18,7 +18,11 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.echovault.app.DiagnosticComponent
+import com.echovault.app.DiagnosticEvent
+import com.echovault.app.DiagnosticSeverity
 import com.echovault.app.MainActivity
+import com.echovault.app.recordAppDiagnostic
 import com.echovault.app.storage.RecordingGapReason
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -130,6 +134,12 @@ class CaptureService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         recordEvent(CaptureEventType.TASK_REMOVED)
+        recordAppDiagnostic(
+            this,
+            DiagnosticComponent.CAPTURE,
+            DiagnosticEvent.CAPTURE_TASK_REMOVED,
+            DiagnosticSeverity.INFO,
+        )
         Log.i(TAG, "App task removed; foreground capture remains independent of the activity.")
         super.onTaskRemoved(rootIntent)
     }
@@ -143,6 +153,12 @@ class CaptureService : Service() {
             publishSnapshot()
             postRecoveryNotification()
             recordEvent(CaptureEventType.SERVICE_DESTROYED, CaptureEventReason.SERVICE_DESTROYED)
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_SERVICE_DESTROYED,
+                DiagnosticSeverity.WARNING,
+            )
             val cleanup = commands.submit {
                 val lastFrame = engine?.snapshot(CaptureState.INTERRUPTED)
                     ?.lastAudioFrameElapsedRealtimeMillis ?: 0
@@ -152,12 +168,23 @@ class CaptureService : Service() {
                         gapReason = RecordingGapReason.KILLED,
                         lastAudioFrameElapsedRealtimeMillis = lastFrame,
                     )
-                } catch (_: Exception) {
+                } catch (exception: Exception) {
+                    recordAppDiagnostic(
+                        this,
+                        DiagnosticComponent.CAPTURE,
+                        DiagnosticEvent.CAPTURE_CLEANUP_FAILED,
+                        failure = exception,
+                    )
                     // Recovery metadata is preserved even when finalization fails.
                 } finally {
                     if (engine?.forceStop() == true) {
                         engine?.close()
                     } else {
+                        recordAppDiagnostic(
+                            this,
+                            DiagnosticComponent.CAPTURE,
+                            DiagnosticEvent.CAPTURE_CLEANUP_FAILED,
+                        )
                         Log.e(TAG, "Capture teardown remained active during service destruction.")
                     }
                 }
@@ -165,14 +192,26 @@ class CaptureService : Service() {
             commands.shutdown()
             try {
                 cleanup.get(DESTROY_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            } catch (_: Exception) {
+            } catch (exception: Exception) {
                 commands.shutdownNow()
+                recordAppDiagnostic(
+                    this,
+                    DiagnosticComponent.CAPTURE,
+                    DiagnosticEvent.CAPTURE_CLEANUP_FAILED,
+                    failure = exception,
+                )
                 Log.e(TAG, "Capture cleanup did not finish before service destruction.")
             }
         } else {
             try {
                 engine?.close()
             } catch (exception: Exception) {
+                recordAppDiagnostic(
+                    this,
+                    DiagnosticComponent.CAPTURE,
+                    DiagnosticEvent.CAPTURE_CLEANUP_FAILED,
+                    failure = exception,
+                )
                 Log.e(TAG, "Capture engine close failed: ${exception.javaClass.simpleName}")
             }
         }
@@ -216,6 +255,12 @@ class CaptureService : Service() {
                     engine?.start() ?: throw IllegalStateException("Capture engine is unavailable.")
                     stateMachine.transition(CaptureEvent.CAPTURE_STARTED)
                     recordEvent(CaptureEventType.STARTED, CaptureEventReason.USER_ACTION)
+                    recordAppDiagnostic(
+                        this,
+                        DiagnosticComponent.CAPTURE,
+                        DiagnosticEvent.CAPTURE_SERVICE_STARTED,
+                        DiagnosticSeverity.INFO,
+                    )
                     publishSnapshot()
                 } catch (exception: Exception) {
                     failCapture(exception, failureReason(exception))
@@ -287,6 +332,12 @@ class CaptureService : Service() {
         pendingFailure = exception
         pendingFailureReason = reason
         failureInterruptionPrepared = false
+        recordAppDiagnostic(
+            this,
+            DiagnosticComponent.CAPTURE,
+            DiagnosticEvent.CAPTURE_FAILED,
+            failure = exception,
+        )
         recordEvent(CaptureEventType.FAILED, reason)
         if (stateMachine.state in ACTIVE_STATES && stateMachine.state != CaptureState.STOPPING) {
             stateMachine.transition(CaptureEvent.STOP_REQUESTED)
@@ -321,6 +372,13 @@ class CaptureService : Service() {
             false
         }
         if (!engineStopped) {
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_CLEANUP_FAILED,
+                DiagnosticSeverity.WARNING,
+                exception,
+            )
             serviceDetail = "Capture is still stopping. Keep this notification visible; teardown will retry."
             publishSnapshot()
             mainHandler.postDelayed(
@@ -382,10 +440,22 @@ class CaptureService : Service() {
                 try {
                     eventLog.append(type, reason)
                 } catch (exception: Exception) {
+                    recordAppDiagnostic(
+                        this,
+                        DiagnosticComponent.CAPTURE,
+                        DiagnosticEvent.CAPTURE_EVENT_LOG_FAILED,
+                        failure = exception,
+                    )
                     Log.w(TAG, "Capture event could not be persisted: ${exception.javaClass.simpleName}")
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
+            recordAppDiagnostic(
+                this,
+                DiagnosticComponent.CAPTURE,
+                DiagnosticEvent.CAPTURE_EVENT_LOG_FAILED,
+                DiagnosticSeverity.WARNING,
+            )
             Log.w(TAG, "Capture event was skipped after service shutdown.")
         }
     }
